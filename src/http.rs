@@ -510,7 +510,7 @@ fn serve_file_range(
     };
     stream.write_all(head.as_bytes())?;
 
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let mut off = start;
     let mut remaining = len;
     while remaining > 0 {
