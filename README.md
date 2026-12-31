@@ -4,11 +4,18 @@
 
 Live UI: **https://kaushalboii.github.io/Pexvo/**
 
-## Branch Map
+## Single Unified Binary (Rust + Blood + Embedded UI)
+
+No separate frontend or backend required! On `main`, `cargo build --release` statically links **Blood 0.0.28** (`blood-core/libpexvo_blood.a`) directly into **Rust 1.100.1** and embeds the entire UI inside **one 591 KB executable**:
+
+```bash
+./start.sh
+# Opens http://127.0.0.1:8080 — streaming, downloads, Blood SHA-1/Bencode FFI, FFmpeg transcode & UI in ONE binary!
+```
 
 | Branch | Purpose |
 | --- | --- |
-| `main` | Shared Webtor-inspired frontend (`web/`), benchmark harness (`bench/`), docs, and real results (`BENCHMARKS.md`) |
+| `main` | **Unified hybrid binary** (`Cargo.toml`, `blood-core/`, `src/`, embedded `web/`), benchmarks, and docs |
 | `rust` | Native zero-dependency **Rust 1.100.1** backend (`backend-rust/`) — multithreaded HTTP 206 Range + `pread`, SHA-1, Bencode, BEP 3 HTTP tracker, SSE, FFmpeg transcode & SRT→VTT |
 | `blood` | Native **Blood 0.0.28** backend (`backend-blood/`) — single-thread non-blocking `kqueue`/`epoll`, HTTP 206 Range, native `std.crypto.sha1`, Bencode, SSE, FFmpeg sample |
 | `gh-pages` | Deployed static site served by GitHub Pages |

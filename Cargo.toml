@@ -1,0 +1,12 @@
+[package]
+name = "pexvo"
+version = "0.2.0"
+edition = "2021"
+description = "Unified Pexvo media streaming & BitTorrent engine: Rust host + statically linked Blood 0.0.28 core + embedded UI"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

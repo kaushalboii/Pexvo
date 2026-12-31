@@ -12,6 +12,8 @@ Cargo.lock
 backend-blood/target/
 backend-blood/*.bin
 backend-blood/pexvo-blood
+blood-core/*.a
+blood-core/pexvo_blood.h
 *.k2
 
 # Runtime cache & media files
