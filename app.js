@@ -261,33 +261,60 @@ function setBridgeOnlyFile(clean, tid, fileIdx) {
   }).catch(() => {});
 }
 
-function updateBridgeIndicator() {
+function updateBridgeIndicator(status = null) {
+  const dot = $('wasm-dot');
+  const label = $('wasm-label');
   if (state.bridgeUrl) {
-    $('wasm-dot').classList.add('live');
-    $('wasm-label').textContent = 'Bridge';
-    $('bridge-status').textContent = `Active: ${state.bridgeUrl}`;
+    if (status === 'offline') {
+      dot.classList.remove('live');
+      label.textContent = 'Bridge offline';
+      $('bridge-status').textContent = `Offline: ${state.bridgeUrl}`;
+    } else {
+      dot.classList.add('live');
+      label.textContent = 'Bridge';
+      $('bridge-status').textContent = `Connected: ${state.bridgeUrl}`;
+    }
   } else if (state.wasm) {
-    $('wasm-dot').classList.add('live');
-    $('wasm-label').textContent = 'WASM';
+    dot.classList.add('live');
+    label.textContent = 'WASM';
     $('bridge-status').textContent = 'No bridge set — browser-only mode active.';
   }
 }
 
-async function testBridge(url) {
-  const clean = url.replace(/\/+$/, '');
+async function testBridge(url, { silent = false } = {}) {
+  const clean = (url || '').replace(/\/+$/, '');
+  if (!clean) return false;
   try {
-    const res = await fetch(`${clean}/torrents`, { method: 'GET' });
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), silent ? 12000 : 20000);
+    const res = await fetch(`${clean}/torrents`, { method: 'GET', signal: ac.signal });
+    clearTimeout(t);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.bridgeUrl = clean;
     localStorage.setItem(KEYS.bridge, clean);
-    updateBridgeIndicator();
-    $('bridge-status').textContent = `Connected: ${clean}`;
-    toast('Bridge connected');
+    updateBridgeIndicator('online');
+    if (!silent) toast('Bridge connected');
     return true;
   } catch (err) {
-    $('bridge-status').textContent = `Unreachable (${err.message || 'CORS / offline'})`;
+    if (!silent) {
+      $('bridge-status').textContent = `Unreachable (${err.message || 'CORS / offline'})`;
+    } else if (state.bridgeUrl === clean) {
+      updateBridgeIndicator('offline');
+    }
     return false;
   }
+}
+
+async function removeCurrentFromBridge() {
+  const item = state.current;
+  if (!item || item.source !== 'bridge' || !state.bridgeUrl || item.bridgeId === undefined) return;
+  try {
+    await fetch(`${state.bridgeUrl}/torrents/${item.bridgeId}/delete`, { method: 'POST' });
+    toast('Removed from bridge');
+  } catch {
+    toast('Could not reach bridge');
+  }
+  showHome();
 }
 
 async function playViaBridge(item, idx = null) {
@@ -442,6 +469,7 @@ function showHome() {
   v.load();
   hideOverlay();
   state.current = null;
+  $('remove-bridge-btn').classList.add('hidden');
   $('player-view').classList.add('hidden');
   $('home-view').classList.remove('hidden');
   try {
@@ -666,6 +694,7 @@ function playDirect(item, idx) {
   dl.href = url;
   dl.download = f?.name || 'video';
   dl.classList.remove('hidden');
+  $('remove-bridge-btn').classList.toggle('hidden', item.source !== 'bridge');
 
   startResumeTracker(item, idx);
   v.play().catch(() => {});
@@ -840,6 +869,7 @@ function wire() {
   $('retry-webrtc-btn').addEventListener('click', () => state.current && startWebRtc(state.current, state.activeIdx));
   $('overlay-cli-btn').addEventListener('click', copyCliCommand);
   $('copy-cli-btn').addEventListener('click', copyCliCommand);
+  $('remove-bridge-btn').addEventListener('click', removeCurrentFromBridge);
 
   $('torrent-file-input').addEventListener('change', (e) => handleTorrent(e.target.files?.[0]));
   $('video-file-input').addEventListener('change', (e) => handleLocal(e.target.files?.[0]));
@@ -915,6 +945,13 @@ function wire() {
     $('bridge-url-input').value = state.bridgeUrl || '';
     dlg.showModal();
   });
+  $('copy-bridge-link-btn').addEventListener('click', async () => {
+    const u = ($('bridge-url-input').value.trim() || state.bridgeUrl || '').replace(/\/+$/, '');
+    if (!u) return toast('Save a bridge URL first');
+    const link = `${location.origin}${location.pathname}?bridge=${encodeURIComponent(u)}`;
+    await navigator.clipboard?.writeText(link);
+    toast('Auto-connect link copied');
+  });
   $('save-bridge-btn').addEventListener('click', () => {
     const u = $('bridge-url-input').value.trim();
     if (!u) return toast('Enter your https:// rqbit bridge URL');
@@ -960,10 +997,27 @@ function wire() {
   renderRecents();
   loadCodecs();
   await loadWasmCore();
-  updateBridgeIndicator();
+
+  const params = new URLSearchParams(location.search);
+  const bridgeParam = params.get('bridge');
+  if (bridgeParam && /^https:\/\/[^/\s]+/i.test(bridgeParam.trim())) {
+    const cleanBridge = bridgeParam.trim().replace(/\/+$/, '');
+    state.bridgeUrl = cleanBridge;
+    localStorage.setItem(KEYS.bridge, cleanBridge);
+    params.delete('bridge');
+    try {
+      const qs = params.toString();
+      history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+    } catch {}
+    updateBridgeIndicator('online');
+    testBridge(cleanBridge, { silent: false });
+  } else {
+    updateBridgeIndicator();
+    if (state.bridgeUrl) testBridge(state.bridgeUrl, { silent: true });
+  }
 
   try {
-    const mag = new URLSearchParams(location.search).get('magnet');
+    const mag = params.get('magnet');
     if (mag) handleMagnet(mag);
   } catch {}
 })();
