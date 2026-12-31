@@ -13,6 +13,7 @@ const KEYS = {
   recents: 'pexvo.recents.v1',
   resume: 'pexvo.resume.v1',
   bridge: 'pexvo.bridgeUrl.v1',
+  bridges: 'pexvo.bridges.v1',
 };
 
 const WSS_TRACKERS = [
@@ -232,7 +233,15 @@ function startBridgeStats(clean, tid, enriched) {
       const speed = st.live?.download_speed?.human_readable || `${(st.live?.download_speed?.mbps || 0).toFixed(1)} MiB/s`;
       const peers = st.live?.snapshot?.peer_stats?.live || 0;
       const seen = st.live?.snapshot?.peer_stats?.seen || 0;
-      const peerTxt = peers > 0 ? `${peers} peers` : `${seen} seen`;
+      const dead = st.live?.snapshot?.peer_stats?.dead || 0;
+      const connecting = st.live?.snapshot?.peer_stats?.connecting || 0;
+      const peerTxt = peers > 0
+        ? `${peers} live`
+        : connecting > 0
+          ? `${connecting} connecting · ${seen} seen`
+          : dead >= seen && seen > 0
+            ? `0/${seen} reachable (try Mac bridge)`
+            : `${seen} seen`;
       if (st.error) {
         $('now-meta').textContent = `Bridge: ${st.error}`;
       } else {
@@ -281,6 +290,40 @@ function updateBridgeIndicator(status = null) {
   }
 }
 
+function saveBridgePreset(url) {
+  const clean = (url || '').replace(/\/+$/, '');
+  if (!clean) return;
+  const list = readJson(KEYS.bridges, []).filter((u) => u !== clean);
+  list.unshift(clean);
+  writeJson(KEYS.bridges, list.slice(0, 4));
+  renderBridgePresets();
+}
+
+function renderBridgePresets() {
+  const el = $('bridge-presets');
+  if (!el) return;
+  const list = readJson(KEYS.bridges, []);
+  if (!list.length) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = list
+    .map((u) => {
+      const label = u.includes('onrender.com')
+        ? 'Render'
+        : u.includes('trycloudflare.com')
+          ? 'Mac (Cloudflare)'
+          : u.includes('pinggy')
+            ? 'Mac (Pinggy)'
+            : u.includes('lhr.life')
+              ? 'Mac (lhr)'
+              : u.replace(/^https?:\/\//, '').slice(0, 20);
+      const active = u === state.bridgeUrl ? ' primary' : '';
+      return `<button class="chip-btn${active}" type="button" data-preset="${escapeHtml(u)}" style="font-size:0.74rem;padding:4px 9px">${escapeHtml(label)}</button>`;
+    })
+    .join('');
+}
+
 async function testBridge(url, { silent = false } = {}) {
   const clean = (url || '').replace(/\/+$/, '');
   if (!clean) return false;
@@ -292,6 +335,7 @@ async function testBridge(url, { silent = false } = {}) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.bridgeUrl = clean;
     localStorage.setItem(KEYS.bridge, clean);
+    saveBridgePreset(clean);
     updateBridgeIndicator('online');
     if (!silent) toast('Bridge connected');
     return true;
@@ -943,7 +987,15 @@ function wire() {
   const dlg = $('settings-dialog');
   $('settings-btn').addEventListener('click', () => {
     $('bridge-url-input').value = state.bridgeUrl || '';
+    renderBridgePresets();
     dlg.showModal();
+  });
+  $('bridge-presets').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-preset]');
+    if (!btn) return;
+    const u = btn.dataset.preset;
+    $('bridge-url-input').value = u;
+    testBridge(u);
   });
   $('copy-bridge-link-btn').addEventListener('click', async () => {
     const u = ($('bridge-url-input').value.trim() || state.bridgeUrl || '').replace(/\/+$/, '');
