@@ -1,0 +1,5 @@
+Package {
+    name: "pexvo_blood"
+    version: "0.1.0"
+    entry: "pexvo_blood.main"
+}

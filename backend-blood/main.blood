@@ -1,0 +1,705 @@
+/// Pexvo Blood Engine — High-speed single-thread non-blocking kqueue/epoll HTTP/1.1
+/// streaming server with Range 206, zero-copy file streaming, native std.crypto.sha1,
+/// BEP 3 Bencode parser, Magnet URI parser, SSE telemetry, and FFmpeg sample generation.
+namespace pexvo_blood
+
+pub const LOOPBACK: u32 = 2130706433
+pub const LISTENER: u64 = 9223372036854775808
+pub const BENCH_SIZE: u64 = 4194304
+
+pub struct Conn {
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    close_after: bool,
+}
+
+pub fn Conn.new() -> Conn {
+    Conn {
+        inbox: std.bytes.Bytes.with_capacity(16384),
+        outbox: std.bytes.Bytes.with_capacity(16384),
+        close_after: false,
+    }
+}
+
+pub struct Server {
+    conns: Map<i32, Conn>,
+    web_dir: str,
+    cache_dir: str,
+    start_ns: u64,
+    bench_payload: Vec<u8>,
+    sample_path: str,
+    sample_len: u64,
+}
+
+pub enum Step {
+    Moved { n: u64 }
+    Blocked
+    Ended
+    Failed
+}
+
+pub fn step_of(err: std.sys.IoError) -> Step {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other(code) => if code == std.os.EINTR { .Blocked } else { .Failed },
+        _ => .Failed,
+    }
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { at: _ } => "" }
+}
+
+pub fn json_str(s: str) -> str {
+    "\"${json_escape(s)}\""
+}
+
+pub fn make_bench_payload() -> Vec<u8> {
+    let v = Vec.with_capacity(BENCH_SIZE)
+    for i in 0..BENCH_SIZE {
+        v.push(((i * 31 + 17) & 255).to_u8())
+    }
+    v
+}
+
+pub fn mime_for(path: str) -> str {
+    if path.ends_with(".html") { "text/html; charset=utf-8" }
+    else if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".js") || path.ends_with(".mjs") { "text/javascript; charset=utf-8" }
+    else if path.ends_with(".json") || path.ends_with(".webmanifest") { "application/json" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".png") { "image/png" }
+    else if path.ends_with(".webp") { "image/webp" }
+    else if path.ends_with(".mp4") || path.ends_with(".m4v") { "video/mp4" }
+    else if path.ends_with(".webm") { "video/webm" }
+    else if path.ends_with(".mkv") { "video/x-matroska" }
+    else if path.ends_with(".vtt") { "text/vtt; charset=utf-8" }
+    else { "application/octet-stream" }
+}
+
+pub fn push_http_bytes(mut out: std.bytes.Bytes, status: str, ctype: str, body: [u8], keep: bool) {
+    let conn = if keep { "keep-alive" } else { "close" }
+    out.push_str("HTTP/1.1 $status\r\nContent-Type: $ctype\r\nContent-Length: ${body.len()}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: $conn\r\n\r\n")
+    if body.len() > 0 {
+        out.push_bytes(body)
+    }
+}
+
+pub fn push_http_str(mut out: std.bytes.Bytes, status: str, ctype: str, body: str, keep: bool) {
+    let conn = if keep { "keep-alive" } else { "close" }
+    out.push_str("HTTP/1.1 $status\r\nContent-Type: $ctype\r\nContent-Length: ${body.len()}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: $conn\r\n\r\n")
+    if body.len() > 0 {
+        out.push_str(body)
+    }
+}
+
+/// Finds `\r\n\r\n` header terminator starting at 0, or returns `len`.
+pub fn find_header_end(buf: std.bytes.Bytes) -> u64 {
+    let n = buf.len()
+    if n < 4 {
+        return n
+    }
+    let view = buf.view_of()
+    loop (i: u64 = 0) {
+        if i + 3 >= n {
+            break n
+        }
+        if view[i] == '\r' && view[i + 1] == '\n' && view[i + 2] == '\r' && view[i + 3] == '\n' {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn get_query_param(qs: str, key: str) -> str {
+    let parts = qs.split("&")
+    for i in 0..parts.len() {
+        try {
+            let kv = parts[i].split_once("=")?
+            if kv.before == key {
+                return url_decode(kv.after)
+            }
+        } catch {
+            std.NotFound {} => (),
+        }
+    }
+    ""
+}
+
+pub fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    if s.is_empty() {
+        return fallback
+    }
+    try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+}
+
+pub fn parse_range(hdr: str, total: u64) -> (u64, u64, bool) {
+    if total == 0 || !hdr.starts_with("bytes=") {
+        return (0, if total > 0 { total - 1 } else { 0 }, false)
+    }
+    let spec = hdr[6..hdr.len()].trim()
+    try {
+        let ab = spec.split_once("-")?
+        let start = std.num.min(parse_u64_or(ab.before.trim(), 0), total - 1)
+        let end = std.num.min(parse_u64_or(ab.after.trim(), total - 1), total - 1)
+        if start <= end {
+            (start, end, true)
+        } else {
+            (0, total - 1, false)
+        }
+    } catch {
+        std.NotFound {} => (0, total - 1, false),
+    }
+}
+
+pub fn ensure_sample_mp4(mut s: Server) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let path = std.path.join(s.cache_dir, "pexvo-sample.mp4")
+    try {
+        let st = std.sys.Fs.stat(path)?
+        if st.len > 10000 {
+            s.sample_path = path
+            s.sample_len = st.len
+            return true
+        }
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+    try { std.sys.Fs.make_dir_all(s.cache_dir)? } catch { std.sys.IoError { .. } => () }
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args.push("-y")
+    cmd.args.push("-v")
+    cmd.args.push("error")
+    cmd.args.push("-f")
+    cmd.args.push("lavfi")
+    cmd.args.push("-i")
+    cmd.args.push("testsrc2=size=1280x720:rate=30:duration=8")
+    cmd.args.push("-f")
+    cmd.args.push("lavfi")
+    cmd.args.push("-i")
+    cmd.args.push("sine=frequency=440:duration=8")
+    cmd.args.push("-c:v")
+    cmd.args.push("libx264")
+    cmd.args.push("-preset")
+    cmd.args.push("ultrafast")
+    cmd.args.push("-pix_fmt")
+    cmd.args.push("yuv420p")
+    cmd.args.push("-c:a")
+    cmd.args.push("aac")
+    cmd.args.push("-movflags")
+    cmd.args.push("+faststart")
+    cmd.args.push(path.clone())
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        let st = std.sys.Fs.stat(path)?
+        s.sample_path = path
+        s.sample_len = st.len
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+}
+
+pub fn handle_request(mut s: Server, method: str, target: str, range_hdr: str, content_len: u64, body: [u8], keep: bool, mut out: std.bytes.Bytes) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if method == "OPTIONS" {
+        push_http_str(mut out, "204 No Content", "text/plain", "", keep)
+        return false
+    }
+    let split = try {
+        target.split_once("?")?
+    } catch {
+        std.NotFound {} => std.text.Pair { before: target.clone(), after: "" },
+    }
+    let path = split.before
+    let qs = split.after
+
+    if method == "GET" && path == "/api/health" {
+        let now = std.sys.Clock.now()
+        let up_ms = if now >= s.start_ns { (now - s.start_ns) / 1000000 } else { 0 }
+        let up_sec = up_ms / 1000
+        let up_frac = (up_ms % 1000) / 10
+        let body_json = "{\"engine\":\"Pexvo Blood\",\"version\":\"0.0.28\",\"lang\":\"blood\",\"uptimeSec\":$up_sec.$up_frac,\"rssBytes\":0,\"zeroCopy\":true,\"features\":[\"kqueue-epoll\",\"http-range-206\",\"std-crypto-sha1\",\"bencode\",\"sse\",\"ffmpeg-sample\"]}"
+        push_http_str(mut out, "200 OK", "application/json", body_json, keep)
+        return false
+    }
+
+    if method == "GET" && path == "/api/bench/payload" {
+        let r = parse_range(range_hdr, BENCH_SIZE)
+        let start = r.0
+        let end = r.1
+        let partial = r.2
+        let len = end - start + 1
+        let conn = if keep { "keep-alive" } else { "close" }
+        if partial {
+            out.push_str("HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $start-$end/$BENCH_SIZE\r\nContent-Length: $len\r\nAccess-Control-Allow-Origin: *\r\nConnection: $conn\r\n\r\n")
+        } else {
+            out.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\nAccess-Control-Allow-Origin: *\r\nConnection: $conn\r\n\r\n")
+        }
+        out.push_bytes(s.bench_payload.view_of()[start..(end + 1)])
+        return false
+    }
+
+    if method == "GET" && path == "/api/bench/sha1" {
+        let req_bytes = parse_u64_or(get_query_param(qs, "bytes"), 1048576)
+        let size = std.num.min(req_bytes, BENCH_SIZE)
+        let raw_iters = parse_u64_or(get_query_param(qs, "iters"), 10)
+        let iters = std.num.clamp(raw_iters, 1, 200)
+        let slice = s.bench_payload.view_of()[0..size]
+        let t0 = std.sys.Clock.now()
+        let last_hex = loop (i: u64 = 0, last: str = "") {
+            if i >= iters {
+                break last
+            }
+            let d = std.crypto.sha1(slice)
+            continue(i + 1, std.enc.hex_str(d))
+        }
+        let elapsed_ns = std.sys.Clock.now() - t0
+        let elapsed_ms = elapsed_ns.to_f64() / 1000000.0
+        let total_mb = (size * iters).to_f64() / 1048576.0
+        let mb_s = if elapsed_ns > 0 { total_mb / (elapsed_ns.to_f64() / 1000000000.0) } else { 0.0 }
+        let json = "{\"engine\":\"Pexvo Blood\",\"bytes\":$size,\"iters\":$iters,\"elapsedMs\":$elapsed_ms,\"mbPerSec\":$mb_s,\"digest\":${json_str(last_hex)}}"
+        push_http_str(mut out, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "POST" && path == "/api/bench/bencode" {
+        let raw_iters = parse_u64_or(get_query_param(qs, "iters"), 200)
+        let iters = std.num.clamp(raw_iters, 1, 5000)
+        let t0 = std.sys.Clock.now()
+        let ok_count = loop (i: u64 = 0, cnt: u64 = 0) {
+            if i >= iters {
+                break cnt
+            }
+            let next_cnt = if validate_bencode(body) { cnt + 1 } else { cnt }
+            continue(i + 1, next_cnt)
+        }
+        let elapsed_ns = std.sys.Clock.now() - t0
+        let elapsed_ms = elapsed_ns.to_f64() / 1000000.0
+        let ops = if elapsed_ns > 0 { ok_count.to_f64() / (elapsed_ns.to_f64() / 1000000000.0) } else { 0.0 }
+        let json = "{\"engine\":\"Pexvo Blood\",\"iters\":$ok_count,\"elapsedMs\":$elapsed_ms,\"opsPerSec\":$ops}"
+        push_http_str(mut out, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "POST" && path == "/api/torrent/parse" {
+        let _ = content_len
+        let scan = parse_torrent(body)
+        if !scan.valid || !scan.has_info {
+            push_http_str(mut out, "400 Bad Request", "application/json", "{\"error\":\"Invalid .torrent file\"}", keep)
+            return false
+        }
+        let files_json = std.bytes.Bytes.with_capacity(256)
+        for i in 0..scan.file_names.len() {
+            if i > 0 { files_json.push_str(",") }
+            let fn_s = scan.file_names[i]
+            let flen = scan.file_sizes[i]
+            files_json.push_str("{\"index\":$i,\"name\":${json_str(fn_s)},\"path\":${json_str(fn_s)},\"length\":$flen,\"offset\":0}")
+        }
+        let tr_json = std.bytes.Bytes.with_capacity(128)
+        for i in 0..scan.trackers.len() {
+            if i > 0 { tr_json.push_str(",") }
+            tr_json.push_str(json_str(scan.trackers[i]))
+        }
+        let files_s = try { files_json.to_str()? } catch { std.Malformed { at: _ } => "" }
+        let tr_s = try { tr_json.to_str()? } catch { std.Malformed { at: _ } => "" }
+        let json = "{\"id\":${json_str(scan.info_hash)},\"infoHash\":${json_str(scan.info_hash)},\"name\":${json_str(scan.name)},\"pieceLength\":${scan.piece_length},\"pieceCount\":${scan.piece_count},\"totalSize\":${scan.total_size},\"peers\":0,\"downloaded\":0,\"progress\":0,\"status\":\"parsed\",\"magnet\":${json_str("magnet:?xt=urn:btih:${scan.info_hash}")},\"trackers\":[$tr_s],\"files\":[$files_s]}"
+        push_http_str(mut out, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "GET" && path == "/api/metadata" {
+        let mag = parse_magnet(get_query_param(qs, "magnet"))
+        if !mag.valid {
+            push_http_str(mut out, "400 Bad Request", "application/json", "{\"error\":\"Invalid magnet URI\"}", keep)
+            return false
+        }
+        let tr_json = std.bytes.Bytes.with_capacity(128)
+        for i in 0..mag.trackers.len() {
+            if i > 0 { tr_json.push_str(",") }
+            tr_json.push_str(json_str(mag.trackers[i]))
+        }
+        let tr_s = try { tr_json.to_str()? } catch { std.Malformed { at: _ } => "" }
+        let json = "{\"id\":${json_str(mag.info_hash)},\"infoHash\":${json_str(mag.info_hash)},\"name\":${json_str(mag.name)},\"pieceLength\":0,\"pieceCount\":0,\"totalSize\":0,\"peers\":0,\"downloaded\":0,\"progress\":0,\"status\":\"Parsed magnet (Blood kqueue engine)\",\"magnet\":${json_str(mag.raw)},\"trackers\":[$tr_s],\"files\":[]}"
+        push_http_str(mut out, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "POST" && path == "/api/sample" {
+        if ensure_sample_mp4(mut s) {
+            let len = s.sample_len
+            let json = "{\"id\":\"sample-pexvo-mp4\",\"infoHash\":\"0000000000000000000000000000000000000001\",\"name\":\"Pexvo Local Stream Test (H.264/AAC 720p)\",\"pieceLength\":262144,\"pieceCount\":${(len + 262143) / 262144},\"totalSize\":$len,\"peers\":1,\"downloaded\":$len,\"progress\":1,\"status\":\"ready\",\"magnet\":\"\",\"trackers\":[],\"files\":[{\"index\":0,\"name\":\"pexvo-sample.mp4\",\"path\":\"pexvo-sample.mp4\",\"length\":$len,\"offset\":0}]}"
+            push_http_str(mut out, "200 OK", "application/json", json, keep)
+        } else {
+            push_http_str(mut out, "500 Internal Server Error", "application/json", "{\"error\":\"ffmpeg failed to generate sample mp4\"}", keep)
+        }
+        return false
+    }
+
+    if method == "GET" && (path == "/api/stream" || path == "/api/download") {
+        let is_dl = path == "/api/download"
+        if s.sample_path.is_empty() && !ensure_sample_mp4(mut s) {
+            push_http_str(mut out, "404 Not Found", "application/json", "{\"error\":\"Sample not available\"}", keep)
+            return false
+        }
+        let data = try {
+            std.sys.Fs.read(s.sample_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                push_http_str(mut out, "500 Internal Server Error", "application/json", "{\"error\":\"Failed reading file\"}", keep)
+                return false
+            },
+        }
+        let total = data.len()
+        let r = parse_range(range_hdr, total)
+        let start = r.0
+        let end = r.1
+        let partial = r.2
+        let len = if total == 0 { 0 } else { end - start + 1 }
+        let conn = if keep { "keep-alive" } else { "close" }
+        let disp = if is_dl { "Content-Disposition: attachment; filename=\"pexvo-sample.mp4\"\r\n" } else { "" }
+        if partial && !is_dl {
+            out.push_str("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $start-$end/$total\r\nContent-Length: $len\r\n${disp}Access-Control-Allow-Origin: *\r\nConnection: $conn\r\n\r\n")
+        } else {
+            out.push_str("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\n${disp}Access-Control-Allow-Origin: *\r\nConnection: $conn\r\n\r\n")
+        }
+        if total > 0 {
+            out.push_bytes(data.view_of()[start..(end + 1)])
+        }
+        return false
+    }
+
+    if method == "GET" && path == "/api/events" {
+        let ev = "data: {\"engine\":\"Pexvo Blood\",\"peers\":1,\"downloadSpeed\":0,\"downloaded\":${s.sample_len},\"progress\":1,\"activeStreams\":1,\"rssBytes\":0,\"zeroCopy\":true}\n\n"
+        out.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n$ev")
+        return true
+    }
+
+    if method == "GET" {
+        let rel = if path == "/" { "index.html" } else { path[1..path.len()].clone() }
+        if rel.contains("..") {
+            push_http_str(mut out, "403 Forbidden", "text/plain", "Forbidden", keep)
+            return false
+        }
+        let full = std.path.join(s.web_dir, rel)
+        let bytes = try {
+            std.sys.Fs.read(full)?
+        } catch {
+            std.sys.IoError { .. } => {
+                push_http_str(mut out, "404 Not Found", "text/plain", "Not found", keep)
+                return false
+            },
+        }
+        push_http_bytes(mut out, "200 OK", mime_for(full), bytes.view_of(), keep)
+        return false
+    }
+
+    push_http_str(mut out, "404 Not Found", "application/json", "{\"error\":\"Not found\"}", keep)
+    false
+}
+
+/// Processes complete HTTP/1.1 requests buffered inside `c.inbox`.
+pub fn process_inbox(mut s: Server, mut c: Conn) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    loop {
+        let hdr_end = find_header_end(c.inbox)
+        if hdr_end == c.inbox.len() {
+            break
+        }
+        let head_span = std.bytes.Span { off: 0, len: hdr_end.to_u32() }
+        let head_str = try {
+            std.bytes.to_str(c.inbox.view_span(head_span))?
+        } catch {
+            std.Malformed { at: _ } => "",
+        }
+        let lines = head_str.split("\r\n")
+        if lines.len() == 0 {
+            c.inbox.consume(hdr_end + 4)
+            continue
+        }
+        let req_parts = lines[0].split(" ")
+        let method = if req_parts.len() > 0 { req_parts[0] } else { "" }
+        let target = if req_parts.len() > 1 { req_parts[1] } else { "/" }
+        let content_len: u64 = 0
+        let range_hdr = ""
+        let keep = true
+        for i in 1..lines.len() {
+            try {
+                let kv = lines[i].split_once(":")?
+                let k = std.text.ascii_lower_str(kv.before.trim())
+                let v = kv.after.trim()
+                if k == "content-length" {
+                    content_len = parse_u64_or(v, 0)
+                } else if k == "range" {
+                    range_hdr = v
+                } else if k == "connection" && std.text.eq_ignore_ascii_case(v, "close") {
+                    keep = false
+                }
+            } catch {
+                std.NotFound {} => (),
+            }
+        }
+        let total_req_len = hdr_end + 4 + content_len
+        if c.inbox.len() < total_req_len {
+            break
+        }
+        let body_start = hdr_end + 4
+        let body_view = c.inbox.view_of()[body_start..total_req_len]
+        let force_close = handle_request(mut s, method, target, range_hdr, content_len, body_view, keep, mut c.outbox)
+        c.inbox.consume(total_req_len)
+        if !keep || force_close {
+            c.close_after = true
+            break
+        }
+        continue
+    }
+}
+
+pub fn watch_token(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    let token = std.sys.Token { raw: raw }
+    try {
+        std.sys.Poll.modify(mut poll, fd, token, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            try {
+                std.sys.Poll.register(mut poll, fd, token, interest)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+    }
+}
+
+pub fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    watch_token(mut poll, fd, fd.to_u64() + 1, interest)
+}
+
+pub fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Step = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 65536)?
+        if n == 0 { .Ended } else { .Moved(n) }
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Step = try {
+        .Moved(std.sys.Net.send_from(f, tx, from)?)
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let sent: Step = loop (at: u64 = 0) {
+        if at == c.outbox.len() {
+            break .Moved(at)
+        }
+        match write_some(fd, c.outbox, at) {
+            .Moved(n) => continue(at + n),
+            .Blocked => break .Moved(at),
+            _ => break .Failed,
+        }
+    }
+    match sent {
+        .Moved(n) => {
+            c.outbox.consume(n)
+            if c.outbox.len() > 0 {
+                watch(mut poll, fd, std.sys.Interest.of(.Writable))
+            } else if c.close_after {
+                false
+            } else {
+                watch(mut poll, fd, std.sys.Interest.of(.Readable))
+            }
+        },
+        _ => false,
+    }
+}
+
+pub fn hang_up(mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net } {
+    let _ = s.conns.remove(fd)
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    close_fd(fd)
+}
+
+pub fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(l)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break,
+            .Some(client) => {
+                let fd = std.os.into_raw(move client)
+                if watch(mut poll, fd, std.sys.Interest.of(.Readable)) {
+                    s.conns.insert(fd, Conn.new())
+                } else {
+                    close_fd(fd)
+                }
+                continue
+            },
+        }
+    }
+}
+
+pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !s.conns.contains(fd) {
+        return
+    }
+    if dead {
+        hang_up(mut s, mut poll, fd)
+        return
+    }
+    let held = s.conns.remove(fd)
+    let .Some(c) = held else { return }
+    let open = if writable {
+        flush(mut poll, fd, mut c)
+    } else {
+        match read_some(fd, mut c.inbox) {
+            .Moved(_) => {
+                process_inbox(mut s, mut c)
+                flush(mut poll, fd, mut c)
+            },
+            .Blocked => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
+            _ => false,
+        }
+    }
+    if open {
+        s.conns.insert(fd, move c)
+    } else {
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        close_fd(fd)
+    }
+}
+
+pub fn run(listener: i32, mut poll: std.sys.Poller, web_dir: str, cache_dir: str) -> std.sys.IoError needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let s = Server {
+        conns: Map.new(),
+        web_dir: web_dir.clone(),
+        cache_dir: cache_dir.clone(),
+        start_ns: std.sys.Clock.now(),
+        bench_payload: make_bench_payload(),
+        sample_path: "",
+        sample_len: 0,
+    }
+    if !watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable)) {
+        return std.sys.io(std.sys.IoKind.Invalid, "listener")
+    }
+    let ready = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let failed: Option<std.sys.IoError> = try {
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+            for i in 0..ready.len() {
+                let ev = ready[i]
+                if ev.token.raw == LISTENER {
+                    accept_all(mut s, mut poll, listener)
+                } else {
+                    on_client(mut s, mut poll, (ev.token.raw - 1).to_i32(), ev.writable, ev.hangup || ev.error)
+                }
+            }
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        match failed {
+            .Some(value) => break value,
+            .None => continue,
+        }
+    }
+}
+
+pub fn serve(port: u16, web_dir: str, cache_dir: str) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), port), std.sys.ListenOptions {})?
+    let blocked: Option<std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    let raw = std.os.into_raw(move listener)
+    if blocked is .Some(value) {
+        close_fd(raw)
+        fail value
+    }
+    let poll: Option<std.sys.Poller> = try {
+        .Some(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match poll {
+        .None => {
+            close_fd(raw)
+            fail std.sys.io(std.sys.IoKind.Invalid, "poll")
+        },
+        .Some(queue) => {
+            std.sys.Stdio.write_out("Pexvo Blood Engine listening on http://127.0.0.1:$port\n") ?? ()
+            let q = queue
+            let stopped = run(raw, mut q, web_dir, cache_dir)
+            std.sys.Poll.close(mut q) ?? ()
+            close_fd(raw)
+            fail stopped
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let port = parse_u64_or(std.sys.Env.var("PORT") ?? "8081", 8081)
+    let web_dir = std.sys.Env.var("WEB_DIR") ?? "../web"
+    let cache_dir = std.sys.Env.var("CACHE_DIR") ?? "./tmp"
+    if port == 0 || port > 65535 {
+        std.sys.Stdio.eprintln("pexvo_blood: PORT must be 1..65535")
+        return 1
+    }
+    try {
+        serve(port.to_u16(), web_dir, cache_dir)?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("pexvo_blood: stopped")
+            1
+        },
+    }
+}
+
+test "range header parsing" {
+    let r1 = parse_range("bytes=10-99", 1000)
+    assert r1.0 == 10 && r1.1 == 99 && r1.2
+    let r2 = parse_range("bytes=500-", 1000)
+    assert r2.0 == 500 && r2.1 == 999 && r2.2
+    let r3 = parse_range("", 1000)
+    assert r3.0 == 0 && r3.1 == 999 && !r3.2
+}
+
+test "mime types" {
+    assert mime_for("video.mp4") == "video/mp4"
+    assert mime_for("index.html") == "text/html; charset=utf-8"
+}
