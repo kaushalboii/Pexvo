@@ -25,6 +25,8 @@ const state = {
   wasm: null,
   bridgeUrl: (localStorage.getItem(KEYS.bridge) || '').replace(/\/+$/, ''),
   bridgeTimer: null,
+  bridgeWaitTimer: null,
+  bridgeAbort: null,
   current: null,
   activeIdx: 0,
   fastestIdx: -1,
@@ -192,12 +194,71 @@ function clearTimers() {
   clearInterval(state.wtTimer);
   clearInterval(state.wtSearchTimer);
   clearInterval(state.bridgeTimer);
+  clearInterval(state.bridgeWaitTimer);
   clearTimeout(state.wtTimeout);
+  if (state.bridgeAbort) {
+    try { state.bridgeAbort.abort(); } catch {}
+  }
   state.resumeTimer = null;
   state.wtTimer = null;
   state.wtSearchTimer = null;
   state.bridgeTimer = null;
+  state.bridgeWaitTimer = null;
+  state.bridgeAbort = null;
   state.wtTimeout = null;
+}
+
+function stripWssTrackers(m) {
+  if (!m) return '';
+  return m
+    .replace(/&tr=wss(?:%3A%2F%2F|:\/\/)[^&]*/gi, '')
+    .replace(/\?tr=wss(?:%3A%2F%2F|:\/\/)[^&]*&?/gi, '?')
+    .replace(/\?&/, '?');
+}
+
+function bridgeAddBody(item) {
+  return item.rawBytes ? item.rawBytes : stripWssTrackers(item.magnet);
+}
+
+function startBridgeStats(clean, tid, enriched) {
+  clearInterval(state.bridgeTimer);
+  state.bridgeTimer = setInterval(async () => {
+    try {
+      const sr = await fetch(`${clean}/torrents/${tid}/stats/v1`);
+      if (!sr.ok) return;
+      const st = await sr.json();
+      const total = st.total_bytes || enriched.totalSize || 1;
+      const pct = Math.min(100, Math.round(((st.progress_bytes || 0) / total) * 100));
+      const speed = st.live?.download_speed?.human_readable || `${(st.live?.download_speed?.mbps || 0).toFixed(1)} MiB/s`;
+      const peers = st.live?.snapshot?.peer_stats?.live || 0;
+      const seen = st.live?.snapshot?.peer_stats?.seen || 0;
+      const peerTxt = peers > 0 ? `${peers} peers` : `${seen} seen`;
+      if (st.error) {
+        $('now-meta').textContent = `Bridge: ${st.error}`;
+      } else {
+        $('now-meta').textContent = `${peerTxt} · ${speed} · ${pct}%`;
+      }
+    } catch {}
+  }, 1500);
+}
+
+function bridgeFilesFromDetails(clean, tid, details) {
+  const rawFiles = details?.files || [];
+  return rawFiles.map((f, i) => ({
+    index: i,
+    name: f.name || (f.components || []).slice(-1)[0] || `file-${i}`,
+    path: (f.components || []).join('/') || f.name || `file-${i}`,
+    length: f.length || 0,
+    directUrl: `${clean}/torrents/${tid}/stream/${i}`,
+  }));
+}
+
+function setBridgeOnlyFile(clean, tid, fileIdx) {
+  return fetch(`${clean}/torrents/${tid}/update_only_files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ only_files: [fileIdx] }),
+  }).catch(() => {});
 }
 
 function updateBridgeIndicator() {
@@ -234,65 +295,125 @@ async function playViaBridge(item, idx = null) {
   if (!clean) return false;
   clearTimers();
   showPlayerView();
-  showOverlay('Adding to bridge…', 'Connecting to TCP/UDP/DHT swarm via your rqbit bridge…', true);
+  $('swarm-actions').classList.add('hidden');
+  const hasMeta = Boolean(item.rawBytes);
+  const baseMsg = hasMeta
+    ? 'Uploading .torrent metadata to bridge…'
+    : 'Resolving magnet metadata from TCP/UDP/DHT peers…';
+  showOverlay('Adding to bridge…', baseMsg, true);
+
+  let secs = 0;
+  state.bridgeWaitTimer = setInterval(() => {
+    secs += 1;
+    if (!$('swarm-overlay').classList.contains('hidden')) {
+      const hint = !hasMeta && secs >= 12
+        ? ' — tip: drop the .torrent file directly for instant load.'
+        : '';
+      $('swarm-detail').textContent = `${baseMsg} (${secs}s)${hint}`;
+    } else {
+      clearInterval(state.bridgeWaitTimer);
+    }
+  }, 1000);
+
+  const ac = new AbortController();
+  state.bridgeAbort = ac;
+  const abortTimer = setTimeout(() => ac.abort(), 50000);
 
   try {
-    const res = await fetch(`${clean}/torrents?overwrite=true`, {
-      method: 'POST',
-      body: item.rawBytes ? item.rawBytes : item.magnet,
-    });
-    if (!res.ok) throw new Error(`Bridge HTTP ${res.status}`);
-    const data = await res.json();
-    const tid = data.id;
-    const rawFiles = data.details?.files || [];
-    const files = rawFiles.map((f, i) => ({
-      index: i,
-      name: f.name || (f.components || []).slice(-1)[0] || `file-${i}`,
-      path: (f.components || []).join('/') || f.name || `file-${i}`,
-      length: f.length || 0,
-      directUrl: `${clean}/torrents/${tid}/stream/${i}`,
-    }));
+    let tid = null;
+    let details = null;
 
+    // Reuse torrent if it is already loaded on the bridge
+    if (item.infoHash) {
+      try {
+        const lr = await fetch(`${clean}/torrents`, { signal: ac.signal });
+        if (lr.ok) {
+          const list = await lr.json();
+          const match = (list.torrents || []).find(
+            (t) => String(t.info_hash || '').toLowerCase() === item.infoHash.toLowerCase()
+          );
+          if (match) {
+            const dr = await fetch(`${clean}/torrents/${match.id}`, { signal: ac.signal });
+            if (dr.ok) {
+              tid = match.id;
+              details = await dr.json();
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (tid === null) {
+      const params = new URLSearchParams({ overwrite: 'true' });
+      if (hasMeta && idx !== null && idx >= 0 && item.files?.[idx]) {
+        params.set('only_files', String(idx));
+      }
+      const res = await fetch(`${clean}/torrents?${params.toString()}`, {
+        method: 'POST',
+        body: bridgeAddBody(item),
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`Bridge HTTP ${res.status}${txt ? `: ${txt.slice(0, 140)}` : ''}`);
+      }
+      const data = await res.json();
+      tid = data.id;
+      details = data.details || {};
+    }
+
+    clearTimeout(abortTimer);
+    clearInterval(state.bridgeWaitTimer);
+    state.bridgeAbort = null;
+
+    const files = bridgeFilesFromDetails(clean, tid, details);
     const enriched = {
       ...item,
       id: `bridge-${tid}`,
       bridgeId: tid,
-      name: data.details?.name || item.name,
+      name: details?.name || item.name,
       files: files.length ? files : item.files,
       totalSize: files.reduce((a, b) => a + b.length, 0) || item.totalSize,
       source: 'bridge',
     };
     state.current = enriched;
     state.fastestIdx = fastestVideoIdx(enriched.files);
-    state.activeIdx = idx !== null ? idx : (state.fastestIdx >= 0 ? state.fastestIdx : 0);
+    state.activeIdx = idx !== null && enriched.files[idx]
+      ? idx
+      : (state.fastestIdx >= 0 ? state.fastestIdx : 0);
     state.episodesOpen = enriched.files.length > 1;
     renderEpisodes();
     saveRecent(enriched);
 
     const f = enriched.files[state.activeIdx];
     if (!f) {
+      $('swarm-actions').classList.remove('hidden');
       showOverlay('No playable video found', 'This torrent has no supported video files.');
       return true;
     }
+
+    // Focus download on the active file so free-tier bridges stay within RAM/disk
+    setBridgeOnlyFile(clean, tid, f.index);
+
     $('now-playing').textContent = f.name;
     hideOverlay();
     playDirect(enriched, state.activeIdx);
-
-    state.bridgeTimer = setInterval(async () => {
-      try {
-        const sr = await fetch(`${clean}/torrents/${tid}/stats/v1`);
-        if (!sr.ok) return;
-        const st = await sr.json();
-        const total = st.total_bytes || enriched.totalSize || 1;
-        const pct = Math.min(100, Math.round(((st.progress_bytes || 0) / total) * 100));
-        const speed = (st.live?.download_speed?.mbps || 0).toFixed(1);
-        const peers = st.live?.snapshot?.peer_stats?.live || 0;
-        $('now-meta').textContent = `${peers} peers · ${speed} MB/s · ${pct}%`;
-      } catch {}
-    }, 1500);
     return true;
   } catch (err) {
-    showOverlay('Bridge error', `${err.message}. Check your bridge URL in Info → Bridge.`);
+    clearTimeout(abortTimer);
+    clearInterval(state.bridgeWaitTimer);
+    state.bridgeAbort = null;
+    $('swarm-actions').classList.remove('hidden');
+    if (err?.name === 'AbortError') {
+      showOverlay(
+        'Metadata timed out (50s)',
+        hasMeta
+          ? 'The bridge took too long to add this .torrent. Check Render Logs or retry.'
+          : 'No TCP/UDP peers responded with magnet metadata in 50s. Drop the .torrent file directly to skip metadata lookup, or check if this torrent has active seeders.'
+      );
+    } else {
+      showOverlay('Bridge error', `${err.message}. Check Info → Bridge or Render Logs.`);
+    }
     return true;
   }
 }
@@ -303,6 +424,7 @@ function showOverlay(title, detail, searching = false) {
     ? `<span class="pulse-dot" aria-hidden="true"></span>${escapeHtml(title)}`
     : escapeHtml(title);
   $('swarm-detail').textContent = detail;
+  if (!searching) $('swarm-actions').classList.remove('hidden');
   $('swarm-overlay').classList.remove('hidden');
 }
 
@@ -313,6 +435,8 @@ function hideOverlay() {
 function showHome() {
   clearTimers();
   const v = $('video-player');
+  v.onerror = null;
+  v.onwaiting = null;
   v.pause();
   v.removeAttribute('src');
   v.load();
@@ -520,6 +644,21 @@ function playDirect(item, idx) {
   if (!url) return startWebRtc(item, idx);
 
   const v = $('video-player');
+  v.onerror = () => {
+    const isMkv = /\.mkv$/i.test(f?.name || '');
+    showOverlay(
+      isMkv ? 'Browser could not decode this MKV' : 'Playback error',
+      isMkv
+        ? 'Chrome/Safari cannot always play MKV or AC-3/HEVC tracks inline. Click Download or Copy VLC cmd to play smoothly.'
+        : 'Stream could not start. Check your bridge connection or click Download / Copy VLC cmd.'
+    );
+    $('copy-cli-btn').classList.remove('hidden');
+  };
+  v.onwaiting = () => {
+    if (item.source === 'bridge' && !$('now-meta').textContent.includes('buffering')) {
+      $('now-meta').textContent = `${$('now-meta').textContent || 'Connecting'} · buffering…`;
+    }
+  };
   v.src = url;
   attachSubtitles();
 
@@ -530,6 +669,9 @@ function playDirect(item, idx) {
 
   startResumeTracker(item, idx);
   v.play().catch(() => {});
+  if (item.source === 'bridge' && state.bridgeUrl && item.bridgeId !== undefined) {
+    startBridgeStats(state.bridgeUrl, item.bridgeId, item);
+  }
 }
 
 function openItem(item, idx = null) {
@@ -719,8 +861,14 @@ function wire() {
     const f = state.current.files[idx];
     $('now-playing').textContent = f?.name || state.current.name;
     renderEpisodes();
-    if (state.current.source === 'local' || state.current.source === 'bridge') playDirect(state.current, idx);
-    else startWebRtc(state.current, idx);
+    if (state.current.source === 'bridge' && state.bridgeUrl && state.current.bridgeId !== undefined) {
+      setBridgeOnlyFile(state.bridgeUrl, state.current.bridgeId, f?.index ?? idx);
+      playDirect(state.current, idx);
+    } else if (state.current.source === 'local') {
+      playDirect(state.current, idx);
+    } else {
+      startWebRtc(state.current, idx);
+    }
   });
 
   $('share-btn').addEventListener('click', async () => {
