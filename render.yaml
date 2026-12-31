@@ -4,6 +4,21 @@ services:
     runtime: docker
     plan: free
     region: singapore
+    healthCheckPath: /torrents
     envVars:
       - key: PORT
         value: "10000"
+      - key: RQBIT_HTTP_API_LISTEN_ADDR
+        value: "0.0.0.0:10000"
+      - key: RQBIT_LISTEN_PORT
+        value: "4240"
+      - key: RQBIT_UPNP_PORT_FORWARD_DISABLE
+        value: "true"
+      - key: RQBIT_LSD_DISABLE
+        value: "true"
+      - key: RQBIT_DHT_PERSISTENCE_DISABLE
+        value: "true"
+      - key: RQBIT_SESSION_PERSISTENCE_DISABLE
+        value: "true"
+      - key: CORS_ALLOW_REGEXP
+        value: "^https://kaushalboii\\.github\\.io$"
