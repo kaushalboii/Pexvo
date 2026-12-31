@@ -1,5 +1,185 @@
-/// Pure-Blood BEP 3 HTTP tracker announce client with compact IPv4 peer parsing.
+/// Pure-Blood BEP 3 HTTP + BEP 15 UDP tracker announce client with compact IPv4 peer parsing.
 namespace pexvo_blood
+
+pub const UDP_PROTOCOL_ID: u64 = 4497486125440 // 0x41727101980
+
+/// Parses a `udp://host:port/...` tracker URL.
+pub fn parse_udp_tracker_url(url: str) -> TrackerUrl {
+    let empty = TrackerUrl { valid: false, host: "", port: 6969, path: "" }
+    if !url.starts_with("udp://") {
+        return empty
+    }
+    let rest = url[6..url.len()].clone()
+    let split = try {
+        rest.split_once("/")?
+    } catch {
+        std.NotFound {} => std.text.Pair { before: rest, after: "" },
+    }
+    let hp = try {
+        split.before.split_once(":")?
+    } catch {
+        std.NotFound {} => std.text.Pair { before: split.before, after: "6969" },
+    }
+    let parsed_port = try {
+        std.num.parse_u64(hp.after)?
+    } catch {
+        std.Malformed { .. } => 6969,
+        std.Overflow {} => 6969,
+    }
+    if hp.before.is_empty() || parsed_port == 0 || parsed_port > 65535 {
+        return empty
+    }
+    TrackerUrl { valid: true, host: hp.before, port: parsed_port.to_u16(), path: split.after }
+}
+
+priv fn push_u64_be(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 56) & 255).to_u8())
+    out.push(((v >> 48) & 255).to_u8())
+    out.push(((v >> 40) & 255).to_u8())
+    out.push(((v >> 32) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+/// Builds a 16-byte BEP 15 UDP tracker `connect` request.
+pub fn build_udp_connect_req(tx_id: u32) -> Vec<u8> {
+    let p = Vec.with_capacity(16)
+    push_u64_be(mut p, UDP_PROTOCOL_ID)
+    push_u32_be(mut p, 0) // action = connect (0)
+    push_u32_be(mut p, tx_id)
+    p
+}
+
+/// Builds a 98-byte BEP 15 UDP tracker `announce` request.
+pub fn build_udp_announce_req(conn_id: [u8], tx_id: u32, info_hash: [u8], listen_port: u16) -> Vec<u8> {
+    let p = Vec.with_capacity(98)
+    for i in 0..8 { p.push(conn_id[i]) }
+    push_u32_be(mut p, 1) // action = announce (1)
+    push_u32_be(mut p, tx_id)
+    for i in 0..20 { p.push(info_hash[i]) }
+    let peer_id = "-PX0028-BLOODENGINE1"
+    for i in 0..20 { p.push(peer_id.byte(i)) }
+    push_u64_be(mut p, 0) // downloaded
+    push_u64_be(mut p, 1) // left
+    push_u64_be(mut p, 0) // uploaded
+    push_u32_be(mut p, 2) // event = started
+    push_u32_be(mut p, 0) // ip address = default
+    push_u32_be(mut p, 777) // key
+    push_u32_be(mut p, 30) // num_want
+    p.push(((listen_port >> 8) & 255).to_u8())
+    p.push((listen_port & 255).to_u8())
+    p
+}
+
+/// Performs a BEP 15 UDP tracker announce and parses compact 6-byte IPv4 peers.
+pub fn announce_udp_tracker(url: str, info_hash_hex: str, listen_port: u16) -> Vec<PeerEndpoint> needs { std.sys.Dns, std.sys.Net } {
+    let parsed = parse_udp_tracker_url(url)
+    if !parsed.valid {
+        return Vec.new()
+    }
+    let hash_raw = hex_to_bytes20(info_hash_hex)
+    if hash_raw.len() != 20 {
+        return Vec.new()
+    }
+    let addrs = try {
+        std.sys.Dns.resolve(parsed.host)?
+    } catch {
+        std.sys.DnsError.InvalidHost { .. }
+        | std.sys.DnsError.NotFound { .. }
+        | std.sys.DnsError.TemporaryFailure { .. }
+        | std.sys.DnsError.ServerFailure { .. }
+        | std.sys.DnsError.OutOfMemory { .. }
+        | std.sys.DnsError.Platform { .. } => return Vec.new(),
+    }
+    let ip_opt: Option<std.sys.Ipv4Addr> = loop (i: u64 = 0) {
+        if i >= addrs.len() { break .None }
+        let found: Option<std.sys.Ipv4Addr> = try {
+            .Some(std.sys.Ipv4Addr.parse(addrs[i])?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        if found is .Some(ip) { break .Some(ip) }
+        continue(i + 1)
+    }
+    let .Some(ip) = ip_opt else { return Vec.new() }
+    let sock = try {
+        std.sys.Net.socket(.V4, .Datagram)?
+    } catch {
+        std.sys.IoError { .. } => return Vec.new(),
+    }
+    let _ = try {
+        std.sys.Net.set_nonblocking(sock, true)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let remote = std.sys.SocketAddr.v4(ip, parsed.port)
+    let tx_id: u32 = 424242
+    let creq = build_udp_connect_req(tx_id)
+    let sent = try {
+        let _ = std.sys.Net.send_to(sock, remote, creq.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
+        std.sys.Net.close_quiet(move sock)
+        return Vec.new()
+    }
+    let cbuf = std.bytes.Bytes.with_capacity(64)
+    let cgot = loop (tries: u64 = 0) {
+        if tries >= 40 { break 0 }
+        let n: u64 = try {
+            std.sys.Net.recv_from(sock, mut cbuf, 64)?.len
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if n >= 16 { break n }
+        continue(tries + 1)
+    }
+    if cgot < 16 {
+        std.sys.Net.close_quiet(move sock)
+        return Vec.new()
+    }
+    let cview = cbuf.view_of()
+    if read_u32_be(cview, 0) != 0 || read_u32_be(cview, 4) != tx_id {
+        std.sys.Net.close_quiet(move sock)
+        return Vec.new()
+    }
+    let areq = build_udp_announce_req(cview[8..16], tx_id + 1, hash_raw.view_of(), listen_port)
+    let asent = try {
+        let _ = std.sys.Net.send_to(sock, remote, areq.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !asent {
+        std.sys.Net.close_quiet(move sock)
+        return Vec.new()
+    }
+    let abuf = std.bytes.Bytes.with_capacity(2048)
+    let agot = loop (tries: u64 = 0) {
+        if tries >= 60 { break 0 }
+        let n: u64 = try {
+            std.sys.Net.recv_from(sock, mut abuf, 2048)?.len
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if n >= 20 { break n }
+        continue(tries + 1)
+    }
+    std.sys.Net.close_quiet(move sock)
+    if agot <= 20 {
+        return Vec.new()
+    }
+    let aview = abuf.view_of()
+    if read_u32_be(aview, 0) != 1 {
+        return Vec.new()
+    }
+    parse_compact_peers(aview[20..agot])
+}
 
 /// Parsed `http://host:port/path` tracker URL.
 pub struct TrackerUrl {
@@ -252,6 +432,19 @@ test "extract_peers_from_bencode decodes compact BEP 23 peers" {
     assert peers.len() == 1
     assert peers[0].ip == "127.0.0.1"
     assert peers[0].port == 6881
+}
+
+test "parse_udp_tracker_url and BEP 15 packet layout" {
+    let u = parse_udp_tracker_url("udp://tracker.opentrackr.org:1337/announce")
+    assert u.valid && u.host == "tracker.opentrackr.org" && u.port == 1337
+    let c = build_udp_connect_req(42)
+    assert c.len() == 16
+    assert read_u32_be(c.view_of(), 8) == 0
+    assert read_u32_be(c.view_of(), 12) == 42
+    let ih = hex_to_bytes20("dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c")
+    let a = build_udp_announce_req(c.view_of()[0..8], 43, ih.view_of(), 6881)
+    assert a.len() == 98
+    assert read_u32_be(a.view_of(), 8) == 1
 }
 
 test "percent_encode_bytes encodes binary info_hash" {

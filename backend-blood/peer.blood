@@ -1,0 +1,284 @@
+/// Pure-Blood BEP 3 / BEP 10 BitTorrent Peer Wire Protocol engine
+/// + sequential-first streaming PiecePicker with native `std.crypto.sha1` verification.
+namespace pexvo_blood
+
+pub const HANDSHAKE_LEN: u64 = 68
+pub const BLOCK_SIZE: u32 = 16384
+pub const PROTOCOL_STR: str = "BitTorrent protocol"
+
+/// BEP 3 message type IDs.
+@derive(Copy, std.Eq)
+pub enum PeerMsgKind {
+    KeepAlive
+    Choke
+    Unchoke
+    Interested
+    NotInterested
+    Have
+    Bitfield
+    Request
+    Piece
+    Cancel
+    Extended
+    Unknown
+}
+
+/// Result of a live BEP 3 TCP handshake against a remote peer.
+pub struct HandshakeResult {
+    pub ok: bool,
+    pub bep10_extended: bool,
+    pub peer_id_hex: str,
+    pub reason: str,
+}
+
+/// Builds a standard 68-byte BEP 3 handshake with the BEP 10 extension bit (0x10) set.
+pub fn build_handshake(info_hash: [u8], peer_id: str) -> Vec<u8> {
+    let msg = Vec.with_capacity(HANDSHAKE_LEN)
+    msg.push(19)
+    for i in 0..19 {
+        msg.push(PROTOCOL_STR.byte(i))
+    }
+    // 8 reserved bytes: set byte[5] = 0x10 for BEP 10 extension protocol (BEP 9 ut_metadata)
+    for r in 0..8 {
+        if r == 5 {
+            msg.push(16)
+        } else {
+            msg.push(0)
+        }
+    }
+    for i in 0..20 {
+        msg.push(if i < info_hash.len() { info_hash[i] } else { 0 })
+    }
+    for i in 0..20 {
+        msg.push(if i < peer_id.len() { peer_id.byte(i) } else { '0' })
+    }
+    msg
+}
+
+/// Verifies a remote peer's 68-byte handshake matches our `info_hash`.
+pub fn parse_handshake(raw: [u8], expected_hash: [u8]) -> HandshakeResult {
+    if raw.len() < HANDSHAKE_LEN || expected_hash.len() != 20 {
+        return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "short handshake" }
+    }
+    if raw[0] != 19 {
+        return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "bad pstrlen" }
+    }
+    for i in 0..19 {
+        if raw[1 + i] != PROTOCOL_STR.byte(i) {
+            return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "bad protocol string" }
+        }
+    }
+    for i in 0..20 {
+        if raw[28 + i] != expected_hash[i] {
+            return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "info_hash mismatch" }
+        }
+    }
+    let bep10 = (raw[25] & 16) != 0
+    let pid = std.enc.hex_str(raw[48..68])
+    HandshakeResult { ok: true, bep10_extended: bep10, peer_id_hex: pid, reason: "ok" }
+}
+
+/// Encodes a 4-byte big-endian unsigned integer into `out`.
+pub fn push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+/// Reads a 4-byte big-endian unsigned integer at `off`.
+pub fn read_u32_be(data: [u8], off: u64) -> u32 {
+    let b0 = data[off].to_u32()
+    let b1 = data[off + 1].to_u32()
+    let b2 = data[off + 2].to_u32()
+    let b3 = data[off + 3].to_u32()
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+/// Encodes a BEP 3 `interested` message (len=1, id=2).
+pub fn encode_interested() -> Vec<u8> {
+    let m = Vec.with_capacity(5)
+    push_u32_be(mut m, 1)
+    m.push(2)
+    m
+}
+
+/// Encodes a BEP 3 `request` message (len=13, id=6, index, begin, length).
+pub fn encode_request(index: u32, begin: u32, length: u32) -> Vec<u8> {
+    let m = Vec.with_capacity(17)
+    push_u32_be(mut m, 13)
+    m.push(6)
+    push_u32_be(mut m, index)
+    push_u32_be(mut m, begin)
+    push_u32_be(mut m, length)
+    m
+}
+
+/// Classifies the next message ID from a length-prefixed BEP 3 frame.
+pub fn classify_msg(frame: [u8]) -> PeerMsgKind {
+    if frame.len() < 4 {
+        return .Unknown
+    }
+    let len = read_u32_be(frame, 0)
+    if len == 0 {
+        return .KeepAlive
+    }
+    if frame.len() < 5 {
+        return .Unknown
+    }
+    match frame[4] {
+        0 => .Choke,
+        1 => .Unchoke,
+        2 => .Interested,
+        3 => .NotInterested,
+        4 => .Have,
+        5 => .Bitfield,
+        6 => .Request,
+        7 => .Piece,
+        8 => .Cancel,
+        20 => .Extended,
+        _ => .Unknown,
+    }
+}
+
+/// Connects to a real BitTorrent peer over TCP and performs a BEP 3 handshake.
+pub fn handshake_peer(ip_str: str, port: u16, info_hash_hex: str) -> HandshakeResult needs { std.sys.Net } {
+    let hash = hex_to_bytes20(info_hash_hex)
+    if hash.len() != 20 {
+        return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "invalid info_hash" }
+    }
+    let ip = try {
+        std.sys.Ipv4Addr.parse(ip_str)?
+    } catch {
+        std.Malformed { .. } => return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "invalid ip" },
+    }
+    let timeout = std.os.Timespec { sec: 2, nsec: 0 }
+    let sock = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port), .Some(timeout))?
+    } catch {
+        std.sys.IoError { .. } => return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "connect failed" },
+    }
+    let req = build_handshake(hash.view_of(), "-PX0028-BLOODENGINE1")
+    let sent = try {
+        std.sys.Net.send(sock, req.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
+        std.sys.Net.close_quiet(move sock)
+        return HandshakeResult { ok: false, bep10_extended: false, peer_id_hex: "", reason: "send failed" }
+    }
+    let rx = std.bytes.Bytes.with_capacity(256)
+    let _ = loop (tries: u64 = 0) {
+        if rx.len() >= HANDSHAKE_LEN || tries >= 4 {
+            break tries
+        }
+        let n: u64 = try {
+            std.sys.Net.recv_upto(sock, mut rx, 256)?
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if n == 0 {
+            break tries
+        }
+        continue(tries + 1)
+    }
+    std.sys.Net.close_quiet(move sock)
+    parse_handshake(rx.view_of(), hash.view_of())
+}
+
+/// Sequential-first piece manager designed for low-latency video streaming.
+/// Always prioritizes pieces right at the user's current seek cursor first.
+pub struct PiecePicker {
+    pub total_pieces: u64,
+    pub verified: Vec<bool>,
+    pub in_flight: Vec<bool>,
+    pub cursor: u64,
+    pub completed: u64,
+}
+
+pub fn PiecePicker.new(total_pieces: u64) -> PiecePicker {
+    PiecePicker {
+        total_pieces: total_pieces,
+        verified: Vec.filled(total_pieces, false),
+        in_flight: Vec.filled(total_pieces, false),
+        cursor: 0,
+        completed: 0,
+    }
+}
+
+/// Moves the streaming priority cursor when the user seeks to a new byte offset.
+pub fn PiecePicker.seek(mut p: PiecePicker, piece_index: u64) {
+    if piece_index < p.total_pieces {
+        p.cursor = piece_index
+    }
+}
+
+/// Picks the next needed piece starting at `cursor`, wrapping around if the tail is done.
+pub fn PiecePicker.next_piece(mut p: PiecePicker) -> Option<u64> {
+    if p.total_pieces == 0 {
+        return .None
+    }
+    for step in 0..p.total_pieces {
+        let idx = (p.cursor + step) % p.total_pieces
+        if !p.verified[idx] && !p.in_flight[idx] {
+            p.in_flight[idx] = true
+            return .Some(idx)
+        }
+    }
+    .None
+}
+
+/// Verifies raw downloaded piece bytes against the expected 20-byte SHA-1 hash.
+pub fn verify_and_mark(mut p: PiecePicker, idx: u64, piece_bytes: [u8], expected_sha1: [u8]) -> bool {
+    if idx >= p.total_pieces || expected_sha1.len() != 20 {
+        return false
+    }
+    let got = std.crypto.sha1(piece_bytes)
+    for i in 0..20 {
+        if got[i] != expected_sha1[i] {
+            p.in_flight[idx] = false
+            return false
+        }
+    }
+    if !p.verified[idx] {
+        p.verified[idx] = true
+        p.completed += 1
+    }
+    p.in_flight[idx] = false
+    true
+}
+
+test "BEP 3 handshake round-trip verifies info_hash and BEP 10 bit" {
+    let ih = hex_to_bytes20("dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c")
+    let raw = build_handshake(ih.view_of(), "-PX0028-BLOODENGINE1")
+    assert raw.len() == 68
+    let parsed = parse_handshake(raw.view_of(), ih.view_of())
+    assert parsed.ok
+    assert parsed.bep10_extended
+    assert parsed.peer_id_hex.len() == 40
+}
+
+test "encode_request and classify_msg round-trip" {
+    let req = encode_request(3, 16384, 16384)
+    assert req.len() == 17
+    assert classify_msg(req.view_of()) == .Request
+    assert read_u32_be(req.view_of(), 5) == 3
+    assert read_u32_be(req.view_of(), 9) == 16384
+    assert read_u32_be(req.view_of(), 13) == 16384
+}
+
+test "sequential PiecePicker prioritizes seek cursor and verifies SHA-1" {
+    let pp = PiecePicker.new(5)
+    pp.seek(3)
+    assert pp.next_piece() is .Some(3)
+    assert pp.next_piece() is .Some(4)
+    assert pp.next_piece() is .Some(0)
+    let data = std.bytes.of_str("abc")
+    let want = std.crypto.sha1(data.view_of())
+    assert verify_and_mark(mut pp, 3, data.view_of(), want)
+    assert pp.completed == 1
+    let bad = Vec.filled(20, 0u8)
+    assert !verify_and_mark(mut pp, 4, data.view_of(), bad.view_of())
+}

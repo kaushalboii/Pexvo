@@ -489,7 +489,7 @@ priv fn handle_request(mut s: Server, fd: i32, method: str, target: str, range_h
         let up_ms = if now >= s.start_ns { (now - s.start_ns) / 1000000 } else { 0 }
         let up_sec = up_ms / 1000
         let up_frac = (up_ms % 1000) / 10
-        let body_json = "{\"engine\":\"Pexvo Blood\",\"version\":\"0.0.28\",\"lang\":\"blood\",\"uptimeSec\":$up_sec.$up_frac,\"rssBytes\":0,\"zeroCopy\":true,\"features\":[\"kqueue-epoll\",\"sendfile-zero-copy\",\"positional-pread\",\"http-range-206\",\"std-crypto-sha1\",\"bencode\",\"bep3-http-tracker\",\"sse\",\"ffmpeg-transcode\",\"srt-to-vtt\"]}"
+        let body_json = "{\"engine\":\"Pexvo Blood\",\"version\":\"0.0.28\",\"lang\":\"blood\",\"uptimeSec\":$up_sec.$up_frac,\"rssBytes\":0,\"zeroCopy\":true,\"features\":[\"kqueue-epoll\",\"sendfile-zero-copy\",\"positional-pread\",\"http-range-206\",\"std-crypto-sha1\",\"bencode\",\"bep3-http-tracker\",\"bep15-udp-tracker\",\"bep3-bep10-peer-wire\",\"sequential-piece-picker\",\"sse\",\"ffmpeg-transcode\",\"srt-to-vtt\"]}"
         push_http_str(mut c.outbox, "200 OK", "application/json", body_json, keep)
         return false
     }
@@ -577,21 +577,28 @@ priv fn handle_request(mut s: Server, fd: i32, method: str, target: str, range_h
         return false
     }
 
-    if method == "GET" && path == "/api/metadata" {
+    if method == "GET" && (path == "/api/metadata" || path == "/api/announce") {
         let mag = parse_magnet(get_query_param(qs, "magnet"))
         if !mag.valid {
             push_http_str(mut c.outbox, "400 Bad Request", "application/json", "{\"error\":\"Invalid magnet URI\"}", keep)
             return false
         }
-        // Perform real BEP 3 HTTP tracker announce against up to 2 http:// trackers
-        let peer_ips = std.bytes.Bytes.with_capacity(128)
+        // Perform real BEP 15 UDP + BEP 3 HTTP tracker announce against up to 4 trackers
+        let peer_ips = std.bytes.Bytes.with_capacity(256)
         let peers_found: u64 = 0
-        let max_tr = std.num.min(mag.trackers.len(), 2)
+        let max_tr = std.num.min(mag.trackers.len(), 4)
         for ti in 0..max_tr {
-            if peers_found > 0 {
+            if peers_found >= 20 {
                 break
             }
-            let found = announce_http_tracker(mag.trackers[ti], mag.info_hash, 6881)
+            let tr_url = mag.trackers[ti]
+            let found = if tr_url.starts_with("udp://") {
+                announce_udp_tracker(tr_url, mag.info_hash, 6881)
+            } else if tr_url.starts_with("http://") {
+                announce_http_tracker(tr_url, mag.info_hash, 6881)
+            } else {
+                Vec.new()
+            }
             for pi in 0..found.len() {
                 if peers_found > 0 { peer_ips.push_str(",") }
                 peer_ips.push_str(json_str("${found[pi].ip}:${found[pi].port}"))
@@ -607,11 +614,51 @@ priv fn handle_request(mut s: Server, fd: i32, method: str, target: str, range_h
         let tr_s = bytes_to_str_or(tr_json, "")
         let pl_s = bytes_to_str_or(peer_ips, "")
         let status = if peers_found > 0 {
-            "Found $peers_found peers via Blood BEP 3 HTTP tracker"
+            "Found $peers_found peers via Blood BEP 15 UDP / BEP 3 HTTP tracker"
         } else {
-            "Parsed magnet (Blood kqueue + BEP 3 tracker ready)"
+            "Parsed magnet (Blood kqueue + BEP 15 UDP + BEP 3 HTTP ready)"
         }
         let json = "{\"id\":${json_str(mag.info_hash)},\"infoHash\":${json_str(mag.info_hash)},\"name\":${json_str(mag.name)},\"pieceLength\":0,\"pieceCount\":0,\"totalSize\":0,\"peers\":$peers_found,\"peerList\":[$pl_s],\"downloaded\":0,\"progress\":0,\"status\":${json_str(status)},\"magnet\":${json_str(mag.raw)},\"trackers\":[$tr_s],\"files\":[]}"
+        push_http_str(mut c.outbox, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "GET" && path == "/api/probe-peer" {
+        let ip_s = get_query_param(qs, "ip")
+        let port_u = parse_u64_or(get_query_param(qs, "port"), 6881)
+        let ih_s = get_query_param(qs, "infoHash")
+        if ip_s.is_empty() || ih_s.len() != 40 || port_u == 0 || port_u > 65535 {
+            push_http_str(mut c.outbox, "400 Bad Request", "application/json", "{\"error\":\"Provide ip, port, and 40-char infoHash\"}", keep)
+            return false
+        }
+        let hs = handshake_peer(ip_s, port_u.to_u16(), ih_s)
+        let json = "{\"ok\":${hs.ok},\"bep10Extended\":${hs.bep10_extended},\"peerId\":${json_str(hs.peer_id_hex)},\"reason\":${json_str(hs.reason)}}"
+        push_http_str(mut c.outbox, "200 OK", "application/json", json, keep)
+        return false
+    }
+
+    if method == "GET" && path == "/api/piece-plan" {
+        let total = std.num.clamp(parse_u64_or(get_query_param(qs, "pieces"), 16), 1, 200000)
+        let seek_at = std.num.min(parse_u64_or(get_query_param(qs, "seek"), 0), total - 1)
+        let picker = PiecePicker.new(total)
+        picker.seek(seek_at)
+        let order_buf = std.bytes.Bytes.with_capacity(128)
+        let count: u64 = 0
+        for _ in 0..std.num.min(total, 12) {
+            if picker.next_piece() is .Some(pi) {
+                if count > 0 { order_buf.push_str(",") }
+                order_buf.push_u64(pi)
+                count += 1
+            }
+        }
+        let req_frame = encode_request(seek_at.to_u32(), 0, BLOCK_SIZE)
+        let kind_ok = classify_msg(req_frame.view_of()) == .Request
+        let sample_bytes = std.bytes.of_str("pexvo-piece")
+        let sample_hash = std.crypto.sha1(sample_bytes.view_of())
+        let sha1_ok = verify_and_mark(mut picker, seek_at, sample_bytes.view_of(), sample_hash)
+        let ord_s = bytes_to_str_or(order_buf, "")
+        let req_hex = std.enc.hex_str(req_frame.view_of())
+        let json = "{\"engine\":\"Pexvo Blood\",\"totalPieces\":$total,\"seekPiece\":$seek_at,\"nextOrder\":[$ord_s],\"requestFrameHex\":${json_str(req_hex)},\"requestFrameValid\":$kind_ok,\"sha1VerifyOk\":$sha1_ok}"
         push_http_str(mut c.outbox, "200 OK", "application/json", json, keep)
         return false
     }
