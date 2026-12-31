@@ -3,6 +3,7 @@ import {
   parseTorrentFile,
   srtToVtt,
   formatBytes,
+  formatSpeed,
   fileKind,
   escapeHtml,
 } from './bencode.js';
@@ -31,8 +32,7 @@ const state = {
   subUrl: null,
   objectUrls: [],
   wtClient: null,
-  embedReady: false,
-  playMode: 'instant', // 'instant' | 'webrtc' | 'direct'
+  wtTimer: null,
   resumeTimer: null,
 };
 
@@ -114,7 +114,6 @@ function saveTime(item, idx, sec) {
   if (!item || !Number.isFinite(sec) || sec < 10) return;
   const map = readJson(KEYS.resume, {});
   map[resumeKey(item, idx)] = Math.floor(sec);
-  // Keep compact
   const keys = Object.keys(map);
   if (keys.length > 40) delete map[keys[0]];
   writeJson(KEYS.resume, map);
@@ -148,20 +147,39 @@ function fastestVideoIdx(files = []) {
   return idx;
 }
 
+function buildCli(item) {
+  return item?.magnet ? `npx --yes webtorrent-cli "${item.magnet}" --vlc` : '';
+}
+
 function revokeUrls() {
   state.objectUrls.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
   state.objectUrls = [];
 }
 
+function clearTimers() {
+  clearInterval(state.resumeTimer);
+  clearInterval(state.wtTimer);
+  state.resumeTimer = null;
+  state.wtTimer = null;
+}
+
+function showOverlay(title, detail) {
+  $('swarm-status').textContent = title;
+  $('swarm-detail').textContent = detail;
+  $('swarm-overlay').classList.remove('hidden');
+}
+
+function hideOverlay() {
+  $('swarm-overlay').classList.add('hidden');
+}
+
 function showHome() {
+  clearTimers();
   const v = $('video-player');
   v.pause();
   v.removeAttribute('src');
   v.load();
-  $('embed-wrap').innerHTML = '';
-  $('embed-wrap').classList.add('hidden');
-  v.classList.remove('hidden');
-  clearInterval(state.resumeTimer);
+  hideOverlay();
   state.current = null;
   $('player-view').classList.add('hidden');
   $('home-view').classList.remove('hidden');
@@ -187,22 +205,6 @@ function updateEngineIndicator() {
   } else {
     label.textContent = 'Settings';
   }
-}
-
-async function ensureEmbedSdk() {
-  if (state.embedReady || (window.webtor && typeof window.webtor.init === 'function')) {
-    state.embedReady = true;
-    return;
-  }
-  await new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/@webtor/embed-sdk-js/dist/index.min.js';
-    s.async = true;
-    s.charset = 'utf-8';
-    s.onload = () => { state.embedReady = true; resolve(); };
-    s.onerror = () => reject(new Error('Embed blocked'));
-    document.head.appendChild(s);
-  });
 }
 
 function attachSubtitles() {
@@ -257,138 +259,104 @@ function renderEpisodes() {
   panel.classList.toggle('hidden', !state.episodesOpen);
 }
 
-function renderNote(item) {
-  const box = $('note-line');
-  const text = $('note-text');
-  if (!item || item.source === 'local') {
-    box.classList.add('hidden');
-    return;
-  }
-  const s = trackerSchemes(item);
-  const hasMkv = (item.files || []).some((f) => f.name.toLowerCase().endsWith('.mkv'));
-  if (s.udp > 0 && s.wss === 0) {
-    box.classList.remove('hidden');
-    text.innerHTML = `<strong>UDP-only torrent (${s.udp} UDP, 0 WSS)</strong>${hasMkv ? ' · MKV' : ''} — if the inline frame stays blank, click <em>Open in tab</em> or <em>VLC cmd</em>.`;
-  } else if (hasMkv) {
-    box.classList.remove('hidden');
-    text.innerHTML = `<strong>MKV container</strong> — played through the online bridge for browser compatibility.`;
-  } else {
-    box.classList.add('hidden');
-  }
-}
-
-function buildCli(item) {
-  return item?.magnet ? `npx --yes webtorrent-cli "${item.magnet}" --vlc` : '';
-}
-
-async function mountEmbed(item, idx) {
-  state.playMode = 'instant';
+function startResumeTracker(item, idx) {
   const v = $('video-player');
-  v.pause();
-  v.removeAttribute('src');
-  v.load();
-  v.classList.add('hidden');
+  const saved = getSavedTime(item, idx);
+  v.onloadedmetadata = () => {
+    if (saved > 0 && saved < (v.duration || Infinity) - 10) {
+      v.currentTime = saved;
+      toast(`Resumed at ${formatTime(saved)}`);
+    }
+  };
+  clearInterval(state.resumeTimer);
+  state.resumeTimer = setInterval(() => {
+    if (!v.paused && v.currentTime >= 10) saveTime(item, idx, v.currentTime);
+  }, 5000);
+}
 
-  const wrap = $('embed-wrap');
-  wrap.classList.remove('hidden');
-  const id = `px-${Date.now()}`;
-  // IMPORTANT: Do NOT add class="webtor" here — embed-sdk's makeEmbeds() scans .webtor
-  // elements without attributes and throws "Uncaught magnet or torrentUrl required".
-  wrap.innerHTML = `<div id="${id}" style="width:100%;height:100%"></div>`;
-
-  const magnet = (item.magnet || '').trim();
-  if (!magnet) {
-    toast('Missing magnet URI for this torrent.');
-    return;
-  }
-
-  const openBtn = $('open-tab-btn');
-  openBtn.href = item.infoHash
-    ? `https://webtor.io/${encodeURIComponent(item.infoHash)}`
-    : `https://webtor.io/#/show?magnet=${encodeURIComponent(magnet)}`;
-  openBtn.classList.remove('hidden');
+async function startOwnWebRtc(item, idx) {
+  clearTimers();
+  const s = trackerSchemes(item);
   $('copy-cli-btn').classList.remove('hidden');
-  $('webrtc-btn').classList.remove('hidden');
   $('download-btn').classList.add('hidden');
 
-  const cfg = {
-    id,
-    baseUrl: 'https://webtor.io',
-    magnet,
-    width: '100%',
-    height: '100%',
-    title: item.files?.[idx]?.name || item.name || 'Pexvo',
-    lang: 'en',
-    controls: true,
-    features: {
-      settings: true,
-      subtitles: true,
-      fullscreen: true,
-      pip: true,
-      title: true,
-      download: false,
-      browse: true,
-    },
-  };
-  window.webtor = window.webtor || [];
-  if (typeof window.webtor.push === 'function') window.webtor.push(cfg);
-  else if (typeof window.webtor.init === 'function') window.webtor.init(cfg);
+  showOverlay(
+    'Searching peers…',
+    s.udp > 0 && s.wss === 0
+      ? `Found ${s.udp} UDP tracker(s) and 0 WebRTC trackers. Browsers cannot talk to UDP directly — trying WSS bridge peers, or copy the VLC command / connect your Pexvo server.`
+      : 'Connecting directly via Pexvo WebRTC P2P swarm…'
+  );
 
-  try {
-    await ensureEmbedSdk();
-  } catch {
-    toast('Inline player blocked — click "Open in tab".', 4000);
-  }
-}
-
-async function playWebRtc(item, idx) {
-  state.playMode = 'webrtc';
-  $('embed-wrap').innerHTML = '';
-  $('embed-wrap').classList.add('hidden');
-  const v = $('video-player');
-  v.classList.remove('hidden');
-  toast('Searching WebRTC peers…');
   try {
     if (!window.WebTorrent) {
       await new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/webtorrent@2/dist/webtorrent.min.js';
-        s.onload = resolve;
-        s.onerror = reject;
-        document.head.appendChild(s);
+        const sc = document.createElement('script');
+        sc.src = 'https://cdn.jsdelivr.net/npm/webtorrent@2/dist/webtorrent.min.js';
+        sc.onload = resolve;
+        sc.onerror = () => reject(new Error('Could not load WebRTC module'));
+        document.head.appendChild(sc);
       });
     }
     if (!state.wtClient) state.wtClient = new window.WebTorrent();
-    state.wtClient.add(enrichMagnet(item.magnet), (t) => {
-      const f = t.files[idx] || t.files.find((x) => fileKind(x.name).startsWith('video')) || t.files[0];
-      if (f) {
-        $('now-playing').textContent = f.name;
-        if (typeof f.streamTo === 'function') f.streamTo(v);
-        else if (typeof f.renderTo === 'function') f.renderTo('#video-player', { autoplay: true });
+
+    const targetMagnet = enrichMagnet(item.magnet);
+    const existing = state.wtClient.torrents.find((t) => t.infoHash === item.infoHash);
+    const onTorrent = (torrent) => {
+      if (!item.files?.length) {
+        item.files = torrent.files.map((f, i) => ({ index: i, name: f.name, path: f.path, length: f.length }));
+        item.totalSize = torrent.length;
+        item.name = torrent.name || item.name;
+        state.fastestIdx = fastestVideoIdx(item.files);
+        state.activeIdx = state.fastestIdx >= 0 ? state.fastestIdx : 0;
+        renderEpisodes();
       }
-    });
-  } catch {
-    toast('WebRTC unavailable — switching back.');
-    mountEmbed(item, idx);
+      const chosen = torrent.files[idx] || torrent.files[state.activeIdx] || torrent.files.find((f) => fileKind(f.name).startsWith('video')) || torrent.files[0];
+      if (!chosen) return;
+      $('now-playing').textContent = chosen.name;
+      const v = $('video-player');
+      attachSubtitles();
+      hideOverlay();
+      if (typeof chosen.streamTo === 'function') chosen.streamTo(v);
+      else if (typeof chosen.renderTo === 'function') chosen.renderTo('#video-player', { autoplay: true });
+      startResumeTracker(item, state.activeIdx);
+
+      state.wtTimer = setInterval(() => {
+        if (torrent.destroyed) return clearInterval(state.wtTimer);
+        $('now-meta').textContent = `${torrent.numPeers} peers · ${formatSpeed(torrent.downloadSpeed)} · ${Math.round(torrent.progress * 100)}%`;
+      }, 1000);
+    };
+
+    if (existing) onTorrent(existing);
+    else state.wtClient.add(targetMagnet, onTorrent);
+
+    // Clear honest timeout if 0 WebRTC peers exist
+    setTimeout(() => {
+      if (state.current === item && !$('swarm-overlay').classList.contains('hidden')) {
+        showOverlay(
+          'No WebRTC peers found',
+          s.udp > 0 && s.wss === 0
+            ? `This torrent only uses UDP/HTTPS trackers (${s.udp} UDP, 0 WSS), which browsers cannot reach directly. Stream it instantly with the VLC command or your own Pexvo Rust/Blood server.`
+            : 'No browser-compatible peers are seeding right now. Try the VLC command or your own Pexvo Rust/Blood server.'
+        );
+      }
+    }, 9000);
+  } catch (err) {
+    showOverlay('WebRTC unavailable', err.message || 'Use the VLC command or your own Pexvo server.');
   }
 }
 
 function playDirect(item, idx) {
-  state.playMode = 'direct';
-  $('embed-wrap').innerHTML = '';
-  $('embed-wrap').classList.add('hidden');
-  $('open-tab-btn').classList.add('hidden');
+  clearTimers();
+  hideOverlay();
   $('copy-cli-btn').classList.add('hidden');
-  $('webrtc-btn').classList.add('hidden');
 
   const f = item.files?.[idx];
   const url = f?.blobUrl || f?.directUrl || (state.backend && item.source === 'backend'
     ? `${state.backendUrl}/api/stream?id=${encodeURIComponent(item.id)}&fileIndex=${idx}`
     : '');
-  if (!url) return mountEmbed(item, idx);
+  if (!url) return startOwnWebRtc(item, idx);
 
   const v = $('video-player');
-  v.classList.remove('hidden');
   v.src = url;
   attachSubtitles();
 
@@ -397,19 +365,8 @@ function playDirect(item, idx) {
   dl.download = f?.name || 'video';
   dl.classList.remove('hidden');
 
-  const saved = getSavedTime(item, idx);
-  v.onloadedmetadata = () => {
-    if (saved > 0 && saved < (v.duration || Infinity) - 10) {
-      v.currentTime = saved;
-      toast(`Resumed at ${formatTime(saved)}`);
-    }
-  };
+  startResumeTracker(item, idx);
   v.play().catch(() => {});
-
-  clearInterval(state.resumeTimer);
-  state.resumeTimer = setInterval(() => {
-    if (!v.paused && v.currentTime >= 10) saveTime(item, idx, v.currentTime);
-  }, 5000);
 }
 
 function openItem(item, idx = null) {
@@ -429,13 +386,22 @@ function openItem(item, idx = null) {
 
   showPlayerView();
   renderEpisodes();
-  renderNote(item);
   saveRecent(item);
 
   if (item.source === 'local' || item.source === 'backend') {
     playDirect(item, state.activeIdx);
   } else {
-    mountEmbed(item, state.activeIdx);
+    // Pure Pexvo flow: try backend if connected, otherwise inspect & run our own WebRTC engine
+    const s = trackerSchemes(item);
+    $('copy-cli-btn').classList.remove('hidden');
+    if (s.udp > 0 && s.wss === 0) {
+      showOverlay(
+        'UDP torrent detected',
+        `${s.udp} UDP tracker(s), 0 WebRTC (WSS) trackers. Browsers cannot open UDP sockets directly. Run the VLC command for instant streaming, connect your own Pexvo server (./start.sh rust), or try WebRTC anyway.`
+      );
+    } else {
+      startOwnWebRtc(item, state.activeIdx);
+    }
   }
 }
 
@@ -468,11 +434,7 @@ async function handleTorrent(file) {
   if (!file) return;
   try {
     const p = await parseTorrentFile(file);
-    openItem({
-      ...p,
-      magnet: enrichMagnet(p.magnet),
-      source: 'torrent',
-    });
+    openItem({ ...p, source: 'torrent' });
   } catch (err) {
     toast(`Invalid .torrent: ${err.message}`);
   }
@@ -599,11 +561,18 @@ async function loadCodecs() {
       (c) => `
       <div class="codec-item">
         <span>${escapeHtml(c.label)}</span>
-        <span class="mono" style="color:${c.native ? 'var(--ok)' : 'var(--ink-3)'}">${c.native ? 'native' : 'bridge'}</span>
+        <span class="mono" style="color:${c.native ? 'var(--ok)' : 'var(--ink-3)'}">${c.native ? 'native' : 'server'}</span>
       </div>
     `
     )
     .join('');
+}
+
+async function copyCliCommand() {
+  const cmd = buildCli(state.current);
+  if (!cmd) return toast('Load a torrent or magnet first.');
+  await navigator.clipboard?.writeText(cmd);
+  toast('Copied VLC stream command');
 }
 
 function wire() {
@@ -611,7 +580,7 @@ function wire() {
     e.preventDefault();
     const v = $('magnet-input').value.trim();
     if (!v) {
-      toast('Paste a magnet link or choose a .torrent file');
+      toast('Paste a magnet link or drop a .torrent file');
       $('magnet-input').focus();
       return;
     }
@@ -624,6 +593,14 @@ function wire() {
   $('pick-video-btn').addEventListener('click', () => $('video-file-input').click());
   $('subs-btn').addEventListener('click', () => $('sub-file-input').click());
   $('demo-btn').addEventListener('click', loadDemo);
+
+  $('retry-webrtc-btn').addEventListener('click', () => state.current && startOwnWebRtc(state.current, state.activeIdx));
+  $('overlay-cli-btn').addEventListener('click', copyCliCommand);
+  $('copy-cli-btn').addEventListener('click', copyCliCommand);
+  $('overlay-server-btn').addEventListener('click', () => {
+    $('backend-url-input').value = state.backendUrl || 'http://127.0.0.1:8080';
+    $('settings-dialog').showModal();
+  });
 
   $('torrent-file-input').addEventListener('change', (e) => handleTorrent(e.target.files?.[0]));
   $('video-file-input').addEventListener('change', (e) => handleLocal(e.target.files?.[0]));
@@ -646,17 +623,9 @@ function wire() {
     $('now-playing').textContent = f?.name || state.current.name;
     renderEpisodes();
     if (state.current.source === 'local' || state.current.source === 'backend') playDirect(state.current, idx);
-    else if (state.playMode === 'webrtc') playWebRtc(state.current, idx);
-    else mountEmbed(state.current, idx);
+    else startOwnWebRtc(state.current, idx);
   });
 
-  $('webrtc-btn').addEventListener('click', () => state.current && playWebRtc(state.current, state.activeIdx));
-  $('copy-cli-btn').addEventListener('click', async () => {
-    const cmd = buildCli(state.current);
-    if (!cmd) return;
-    await navigator.clipboard?.writeText(cmd);
-    toast('Copied VLC stream command');
-  });
   $('share-btn').addEventListener('click', async () => {
     const url = state.current?.magnet
       ? `${location.origin}${location.pathname}?magnet=${encodeURIComponent(state.current.magnet)}`
@@ -680,7 +649,6 @@ function wire() {
     renderRecents();
   });
 
-  // Drag & drop anywhere (works on home & while watching for subtitles!)
   const home = $('home-view');
   ['dragenter', 'dragover'].forEach((evt) =>
     document.addEventListener(evt, (e) => { e.preventDefault(); home.classList.add('dragover'); })
@@ -697,7 +665,6 @@ function wire() {
     else handleLocal(file);
   });
 
-  // Settings drawer
   const dlg = $('settings-dialog');
   $('settings-btn').addEventListener('click', () => {
     $('backend-url-input').value = state.backendUrl || 'http://127.0.0.1:8080';
@@ -711,7 +678,7 @@ function wire() {
     state.backend = null;
     localStorage.removeItem(KEYS.backend);
     updateEngineIndicator();
-    $('backend-status').textContent = 'Browser mode — no backend connected.';
+    $('backend-status').textContent = 'Browser mode — no server connected.';
   });
 
   dlg.querySelectorAll('.tab').forEach((tab) => {
@@ -723,7 +690,6 @@ function wire() {
     });
   });
 
-  // Pro keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
     const v = $('video-player');
@@ -749,10 +715,6 @@ function wire() {
   loadBenchmarks();
   loadCodecs();
 
-  // Only auto-probe a backend when:
-  //   1) user explicitly saved a backend URL in Settings, OR
-  //   2) app is served from localhost / 127.0.0.1 (same-origin local engine).
-  // This prevents ERR_CONNECTION_REFUSED console noise on GitHub Pages.
   const isLocalHost = ['localhost', '127.0.0.1', '0.0.0.0'].includes(location.hostname);
   if (state.backendUrl) {
     await probeBackend(state.backendUrl, true);
