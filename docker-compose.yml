@@ -1,7 +1,7 @@
 # Pexvo ₹0 Lifetime-Free Bridge Stack (Rust rqbit + Caddy automatic HTTPS + CORS)
 services:
   rqbit:
-    image: ghcr.io/ikatson/rqbit:latest
+    image: ikatson/rqbit:latest
     container_name: pexvo-rqbit
     restart: unless-stopped
     command:
