@@ -10,7 +10,6 @@ import {
 import { probeBrowserCodecs } from './probe.js';
 
 const KEYS = {
-  backend: 'pexvo.backendUrl',
   recents: 'pexvo.recents.v1',
   resume: 'pexvo.resume.v1',
 };
@@ -22,8 +21,7 @@ const WSS_TRACKERS = [
 ];
 
 const state = {
-  backendUrl: localStorage.getItem(KEYS.backend) || '',
-  backend: null,
+  wasm: null,
   current: null,
   activeIdx: 0,
   fastestIdx: -1,
@@ -62,6 +60,32 @@ function formatTime(sec) {
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
     : `${m}:${String(r).padStart(2, '0')}`;
+}
+
+async function loadWasmCore() {
+  try {
+    const res = await fetch('pexvo_core.wasm');
+    if (!res.ok) throw new Error('missing wasm');
+    const bytes = await res.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes);
+    state.wasm = instance.exports;
+    $('wasm-dot').classList.add('live');
+    $('wasm-label').textContent = 'WASM';
+    $('wasm-status').textContent = `Rust WebAssembly v${state.wasm.pexvo_version()} active (18 KB)`;
+  } catch {
+    $('wasm-status').textContent = 'JS fallback active';
+  }
+}
+
+function wasmValidateBencode(u8) {
+  const e = state.wasm;
+  if (!e || !u8?.length) return true;
+  const ptr = e.pexvo_alloc(u8.length);
+  if (!ptr) return true;
+  new Uint8Array(e.memory.buffer, ptr, u8.length).set(u8);
+  const ok = e.pexvo_bencode_validate(ptr, u8.length) === 1;
+  e.pexvo_free(ptr, u8.length);
+  return ok;
 }
 
 function saveRecent(item) {
@@ -195,18 +219,6 @@ function showPlayerView() {
   $('player-view').classList.remove('hidden');
 }
 
-function updateEngineIndicator() {
-  const dot = $('engine-dot');
-  const label = $('engine-label');
-  dot.className = 'dot';
-  if (state.backend) {
-    dot.classList.add(String(state.backend.engine).toLowerCase().includes('blood') ? 'accent' : 'live');
-    label.textContent = state.backend.engine;
-  } else {
-    label.textContent = 'Settings';
-  }
-}
-
 function attachSubtitles() {
   const v = $('video-player');
   v.querySelectorAll('track').forEach((t) => t.remove());
@@ -274,7 +286,7 @@ function startResumeTracker(item, idx) {
   }, 5000);
 }
 
-async function startOwnWebRtc(item, idx) {
+async function startWebRtc(item, idx) {
   clearTimers();
   const s = trackerSchemes(item);
   $('copy-cli-btn').classList.remove('hidden');
@@ -283,8 +295,8 @@ async function startOwnWebRtc(item, idx) {
   showOverlay(
     'Searching peers…',
     s.udp > 0 && s.wss === 0
-      ? `Found ${s.udp} UDP tracker(s) and 0 WebRTC trackers. Browsers cannot talk to UDP directly — trying WSS bridge peers, or copy the VLC command / connect your Pexvo server.`
-      : 'Connecting directly via Pexvo WebRTC P2P swarm…'
+      ? `Found ${s.udp} UDP tracker(s) and 0 WebRTC trackers. Checking browser peers now — or click Copy VLC cmd for instant playback.`
+      : 'Connecting directly via WebRTC P2P swarm…'
   );
 
   try {
@@ -329,19 +341,18 @@ async function startOwnWebRtc(item, idx) {
     if (existing) onTorrent(existing);
     else state.wtClient.add(targetMagnet, onTorrent);
 
-    // Clear honest timeout if 0 WebRTC peers exist
     setTimeout(() => {
       if (state.current === item && !$('swarm-overlay').classList.contains('hidden')) {
         showOverlay(
           'No WebRTC peers found',
           s.udp > 0 && s.wss === 0
-            ? `This torrent only uses UDP/HTTPS trackers (${s.udp} UDP, 0 WSS), which browsers cannot reach directly. Stream it instantly with the VLC command or your own Pexvo Rust/Blood server.`
-            : 'No browser-compatible peers are seeding right now. Try the VLC command or your own Pexvo Rust/Blood server.'
+            ? `This torrent only uses UDP/HTTPS trackers (${s.udp} UDP, 0 WSS), which browsers cannot reach directly. Click Copy VLC cmd to stream immediately.`
+            : 'No WebRTC peers are seeding right now. Click Copy VLC cmd to stream immediately.'
         );
       }
     }, 9000);
   } catch (err) {
-    showOverlay('WebRTC unavailable', err.message || 'Use the VLC command or your own Pexvo server.');
+    showOverlay('WebRTC unavailable', err.message || 'Click Copy VLC cmd to stream locally.');
   }
 }
 
@@ -351,17 +362,15 @@ function playDirect(item, idx) {
   $('copy-cli-btn').classList.add('hidden');
 
   const f = item.files?.[idx];
-  const url = f?.blobUrl || f?.directUrl || (state.backend && item.source === 'backend'
-    ? `${state.backendUrl}/api/stream?id=${encodeURIComponent(item.id)}&fileIndex=${idx}`
-    : '');
-  if (!url) return startOwnWebRtc(item, idx);
+  const url = f?.blobUrl || f?.directUrl || '';
+  if (!url) return startWebRtc(item, idx);
 
   const v = $('video-player');
   v.src = url;
   attachSubtitles();
 
   const dl = $('download-btn');
-  dl.href = f?.blobUrl || f?.directUrl || `${state.backendUrl}/api/download?id=${encodeURIComponent(item.id)}&fileIndex=${idx}`;
+  dl.href = url;
   dl.download = f?.name || 'video';
   dl.classList.remove('hidden');
 
@@ -388,19 +397,18 @@ function openItem(item, idx = null) {
   renderEpisodes();
   saveRecent(item);
 
-  if (item.source === 'local' || item.source === 'backend') {
+  if (item.source === 'local') {
     playDirect(item, state.activeIdx);
   } else {
-    // Pure Pexvo flow: try backend if connected, otherwise inspect & run our own WebRTC engine
     const s = trackerSchemes(item);
     $('copy-cli-btn').classList.remove('hidden');
     if (s.udp > 0 && s.wss === 0) {
       showOverlay(
         'UDP torrent detected',
-        `${s.udp} UDP tracker(s), 0 WebRTC (WSS) trackers. Browsers cannot open UDP sockets directly. Run the VLC command for instant streaming, connect your own Pexvo server (./start.sh rust), or try WebRTC anyway.`
+        `${s.udp} UDP tracker(s), 0 WebRTC trackers. Browsers cannot open UDP sockets directly. Click Copy VLC cmd to stream immediately, or click Try WebRTC.`
       );
     } else {
-      startOwnWebRtc(item, state.activeIdx);
+      startWebRtc(item, state.activeIdx);
     }
   }
 }
@@ -433,6 +441,11 @@ async function handleMagnet(raw) {
 async function handleTorrent(file) {
   if (!file) return;
   try {
+    const raw = new Uint8Array(await file.arrayBuffer());
+    if (!wasmValidateBencode(raw)) {
+      toast('Invalid .torrent file (rejected by WASM validator)');
+      return;
+    }
     const p = await parseTorrentFile(file);
     openItem({ ...p, source: 'torrent' });
   } catch (err) {
@@ -467,17 +480,7 @@ async function handleSub(file) {
   toast(`Subtitles loaded: ${file.name}`);
 }
 
-async function loadDemo() {
-  if (state.backend) {
-    try {
-      const r = await fetch(`${state.backendUrl}/api/sample`, { method: 'POST' });
-      if (r.ok) {
-        const d = await r.json();
-        openItem({ ...d, source: 'backend' });
-        return;
-      }
-    } catch {}
-  }
+function loadDemo() {
   openItem({
     id: 'demo-cc0',
     name: 'Sample video (CC0)',
@@ -496,64 +499,6 @@ async function loadDemo() {
   });
 }
 
-async function probeBackend(url, silent = false) {
-  const clean = url.replace(/\/+$/, '');
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1200);
-    const t0 = performance.now();
-    const res = await fetch(`${clean}/api/health`, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const rtt = (performance.now() - t0).toFixed(1);
-    state.backendUrl = clean;
-    state.backend = data;
-    localStorage.setItem(KEYS.backend, clean);
-    updateEngineIndicator();
-    if (!silent) {
-      $('backend-status').textContent = `Connected: ${data.engine} (${rtt} ms)`;
-      toast(`Connected to ${data.engine}`);
-    }
-    return true;
-  } catch {
-    if (!silent) $('backend-status').textContent = 'Could not reach server — staying in browser mode.';
-    return false;
-  }
-}
-
-async function loadBenchmarks() {
-  try {
-    const res = await fetch('bench-results.json', { cache: 'no-store' });
-    const data = await res.json();
-    const r = data.engines?.rust;
-    const b = data.engines?.blood;
-    if (!r || !b) return;
-    const rows = [
-      ['HTTP 206 Range', 'MB/s', r.range_mb_s, b.range_mb_s],
-      ['Health throughput', 'req/s', r.health_rps, b.health_rps],
-      ['SHA-1 (40 MB)', 'MB/s', r.sha1_mb_s, b.sha1_mb_s],
-      ['Bencode validate', 'ops/s', r.bencode_ops_s, b.bencode_ops_s],
-      ['Peak RSS', 'MB', r.rss_after_mb || r.rss_mb, b.rss_after_mb || b.rss_mb],
-    ];
-    $('bench-list').innerHTML = rows
-      .map(([label, unit, rv, bv]) => {
-        const max = Math.max(rv, bv, 1);
-        const fmt = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
-        return `
-          <div class="bench-row">
-            <div class="bench-head"><span>${label}</span><span class="mono muted">${unit}</span></div>
-            <div class="bar-line"><span>Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:${(rv/max*100).toFixed(1)}%"></div></div><span style="text-align:right">${fmt(rv)}</span></div>
-            <div class="bar-line"><span>Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:${(bv/max*100).toFixed(1)}%"></div></div><span style="text-align:right">${fmt(bv)}</span></div>
-          </div>
-        `;
-      })
-      .join('');
-  } catch {
-    $('bench-list').innerHTML = `<div class="muted" style="font-size:0.8rem">No benchmark data found.</div>`;
-  }
-}
-
 async function loadCodecs() {
   const probe = await probeBrowserCodecs();
   $('codec-list').innerHTML = probe.codecs
@@ -561,7 +506,7 @@ async function loadCodecs() {
       (c) => `
       <div class="codec-item">
         <span>${escapeHtml(c.label)}</span>
-        <span class="mono" style="color:${c.native ? 'var(--ok)' : 'var(--ink-3)'}">${c.native ? 'native' : 'server'}</span>
+        <span class="mono" style="color:${c.native ? 'var(--ok)' : 'var(--ink-3)'}">${c.native ? 'native' : 'unsupported'}</span>
       </div>
     `
     )
@@ -594,13 +539,9 @@ function wire() {
   $('subs-btn').addEventListener('click', () => $('sub-file-input').click());
   $('demo-btn').addEventListener('click', loadDemo);
 
-  $('retry-webrtc-btn').addEventListener('click', () => state.current && startOwnWebRtc(state.current, state.activeIdx));
+  $('retry-webrtc-btn').addEventListener('click', () => state.current && startWebRtc(state.current, state.activeIdx));
   $('overlay-cli-btn').addEventListener('click', copyCliCommand);
   $('copy-cli-btn').addEventListener('click', copyCliCommand);
-  $('overlay-server-btn').addEventListener('click', () => {
-    $('backend-url-input').value = state.backendUrl || 'http://127.0.0.1:8080';
-    $('settings-dialog').showModal();
-  });
 
   $('torrent-file-input').addEventListener('change', (e) => handleTorrent(e.target.files?.[0]));
   $('video-file-input').addEventListener('change', (e) => handleLocal(e.target.files?.[0]));
@@ -622,8 +563,8 @@ function wire() {
     const f = state.current.files[idx];
     $('now-playing').textContent = f?.name || state.current.name;
     renderEpisodes();
-    if (state.current.source === 'local' || state.current.source === 'backend') playDirect(state.current, idx);
-    else startOwnWebRtc(state.current, idx);
+    if (state.current.source === 'local') playDirect(state.current, idx);
+    else startWebRtc(state.current, idx);
   });
 
   $('share-btn').addEventListener('click', async () => {
@@ -666,27 +607,13 @@ function wire() {
   });
 
   const dlg = $('settings-dialog');
-  $('settings-btn').addEventListener('click', () => {
-    $('backend-url-input').value = state.backendUrl || 'http://127.0.0.1:8080';
-    dlg.showModal();
-  });
-  $('connect-btn').addEventListener('click', () => {
-    const u = $('backend-url-input').value.trim();
-    if (u) probeBackend(u, false);
-  });
-  $('use-browser-btn').addEventListener('click', () => {
-    state.backend = null;
-    localStorage.removeItem(KEYS.backend);
-    updateEngineIndicator();
-    $('backend-status').textContent = 'Browser mode — no server connected.';
-  });
-
+  $('settings-btn').addEventListener('click', () => dlg.showModal());
   dlg.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       dlg.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
       tab.classList.add('active');
       const k = tab.dataset.tab;
-      ['engine', 'bench', 'codecs', 'keys'].forEach((n) => $(`tab-${n}`).classList.toggle('hidden', n !== k));
+      ['about', 'codecs', 'keys'].forEach((n) => $(`tab-${n}`).classList.toggle('hidden', n !== k));
     });
   });
 
@@ -712,16 +639,8 @@ function wire() {
 (async function init() {
   wire();
   renderRecents();
-  loadBenchmarks();
   loadCodecs();
-
-  const isLocalHost = ['localhost', '127.0.0.1', '0.0.0.0'].includes(location.hostname);
-  if (state.backendUrl) {
-    await probeBackend(state.backendUrl, true);
-  } else if (isLocalHost && location.protocol === 'http:') {
-    await probeBackend(location.origin, true);
-  }
-  updateEngineIndicator();
+  await loadWasmCore();
 
   try {
     const mag = new URLSearchParams(location.search).get('magnet');

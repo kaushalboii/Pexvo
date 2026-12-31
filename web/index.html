@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pexvo</title>
-  <meta name="description" content="Original, ad-free torrent & media player powered by Pexvo Rust and Blood engines." />
+  <meta name="description" content="Original, ad-free torrent & media player running 100% on GitHub Pages with Rust WebAssembly." />
   <meta name="theme-color" content="#0b0b0d" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -20,17 +20,16 @@
       <span>Pexvo<b>.</b></span>
     </a>
     <div class="top-right">
-      <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings">
-        <span id="engine-dot" class="dot"></span>
-        <span id="engine-label">Settings</span>
+      <button id="settings-btn" class="icon-btn" type="button" aria-label="Info">
+        <span id="wasm-dot" class="dot"></span>
+        <span id="wasm-label">Info</span>
       </button>
     </div>
   </header>
 
-  <!-- Minimal Home -->
   <main id="home-view" class="home">
     <h1 class="headline">Watch anything, privately.</h1>
-    <p class="subline">100% original. Zero ads, zero third-party players, zero tracking.</p>
+    <p class="subline">100% in your browser. Zero ads, zero tracking, powered by WebAssembly.</p>
 
     <form id="omni-form" class="omnibox" autocomplete="off">
       <input id="magnet-input" type="text" placeholder="Paste magnet link or drop a .torrent or video" aria-label="Magnet link" />
@@ -58,7 +57,6 @@
     <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
   </main>
 
-  <!-- Focused Player View (100% native Pexvo player — zero third-party iframes!) -->
   <main id="player-view" class="theater hidden">
     <div id="player-frame" class="player-frame">
       <video id="video-player" controls playsinline preload="metadata"></video>
@@ -67,9 +65,8 @@
           <div id="swarm-status" class="swarm-status">Analyzing torrent…</div>
           <div id="swarm-detail" class="swarm-detail"></div>
           <div id="swarm-actions" class="swarm-actions">
-            <button id="retry-webrtc-btn" class="chip-btn primary" type="button">Stream via WebRTC</button>
+            <button id="retry-webrtc-btn" class="chip-btn primary" type="button">Try WebRTC</button>
             <button id="overlay-cli-btn" class="chip-btn" type="button">Copy VLC cmd</button>
-            <button id="overlay-server-btn" class="chip-btn" type="button">Use my server</button>
           </div>
         </div>
       </div>
@@ -106,37 +103,24 @@
     </section>
   </main>
 
-  <!-- Quiet Settings Sheet -->
   <dialog id="settings-dialog">
     <form method="dialog" class="sheet">
       <div class="sheet-head">
-        <h2>Settings</h2>
+        <h2>Pexvo</h2>
         <button class="chip-btn" value="cancel" type="submit">Done</button>
       </div>
 
       <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="engine" type="button">Engine</button>
-        <button class="tab" data-tab="bench" type="button">Benchmarks</button>
+        <button class="tab active" data-tab="about" type="button">About</button>
         <button class="tab" data-tab="codecs" type="button">Codecs</button>
         <button class="tab" data-tab="keys" type="button">Shortcuts</button>
       </div>
 
-      <div id="tab-engine" style="display:flex;flex-direction:column;gap:12px">
-        <div class="field">
-          <label for="backend-url-input">Your Pexvo server URL (Rust :8080 or Blood :8081)</label>
-          <input id="backend-url-input" type="url" placeholder="http://127.0.0.1:8080" />
-        </div>
-        <div id="backend-status" class="mono muted" style="font-size:0.76rem">Browser mode — no server connected.</div>
-        <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button id="use-browser-btn" class="chip-btn" type="button">Browser mode</button>
-          <button id="connect-btn" class="chip-btn primary" type="button">Connect</button>
-        </div>
-        <pre class="code">./start.sh rust    # 7.1 GB/s Range 206, 5.8 MB RSS
-./start.sh blood   # Blood 0.0.28 kqueue + sendfile</pre>
-      </div>
-
-      <div id="tab-bench" class="hidden">
-        <div id="bench-list"></div>
+      <div id="tab-about" style="display:flex;flex-direction:column;gap:10px;font-size:0.83rem;color:var(--ink-2)">
+        <div>Core engine: <strong id="wasm-status" style="color:var(--ink)">Loading WebAssembly…</strong></div>
+        <div>Hosted entirely on GitHub Pages — no backend server, no accounts, no ads, no trackers.</div>
+        <div>Supports instant local video playback, auto-resume, recent history, drag-and-drop <span class="mono">.srt/.vtt</span> subtitles, <span class="mono">.torrent</span> parsing via Rust WASM, and WebRTC P2P streams.</div>
+        <div style="font-size:0.78rem;color:var(--ink-3)">Note: Browsers cannot connect directly to UDP-only BitTorrent trackers. For UDP torrents, click <em>Copy VLC cmd</em>.</div>
       </div>
 
       <div id="tab-codecs" class="hidden">

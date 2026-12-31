@@ -1,32 +1,23 @@
 # Pexvo
 
-One single **Rust + Blood 0.0.28** executable with the entire UI embedded inside — no separate frontend or backend, no Node, no Python, no ads, no tracking.
+A clean, ad-free torrent and media player hosted **100% on GitHub Pages** with a **Rust WebAssembly core (`18 KB`)** — no local server, no accounts, no tracking.
 
-## Run
-
-```bash
-./start.sh
-# Starts on http://127.0.0.1:8080
-```
+**Live:** https://kaushalboii.github.io/Pexvo/
 
 ## Layout
 
-- `blood-core/` — Pure **Blood 0.0.28** C-ABI static library (`std.crypto.sha1`, zero-alloc Bencode validator, BEP 3/10 wire frame builders)
-- `src/` — **Rust 1.100.1** multithreaded host linking `libpexvo_blood.a` in-process (HTTP `206` Range streaming, direct downloads, FFmpeg live fMP4 transcoding, SRT→VTT subtitles, SSE telemetry, HTTP tracker announce)
-- `web/` — Minimal UI embedded straight into the binary via `include_str!`
-- `start.sh` — One-command build & launch
+- `web/` — Deployed directly to GitHub Pages (`gh-pages`), including `pexvo_core.wasm`
+- `wasm-core/` — Zero-dependency Rust WebAssembly source (SHA-1, zero-alloc Bencode validator)
 
-## Verify
+## Features
 
-```bash
-export PATH="$HOME/.blood/bin:$PATH"
-(cd blood-core && blood check && blood test && blood lint)
-cargo test
-cargo build --release
-```
+- Instant local video playback with auto-resume & recent history
+- Drag-and-drop `.srt` → `.vtt` subtitle conversion while watching
+- Rust WASM `.torrent` validation, file listing, tracker diagnostics, and `fastest` file marker
+- Direct WebRTC P2P streaming + one-click VLC command for UDP-only torrents
+- Pro keyboard shortcuts (`Space`, `J`/`L`, `←`/`→`, `[`/`]`, `P`, `S`, `M`, `F`)
 
-## Separate Comparison Branches
+## Archive Branches
 
-- `blood` — standalone pure Blood `kqueue`/`sendfile` + BEP 15 UDP tracker engine
+- `blood` — standalone pure Blood 0.0.28 engine
 - `rust` — standalone pure Rust engine
-- `gh-pages` — static browser site (https://kaushalboii.github.io/Pexvo/)

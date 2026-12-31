@@ -1,7 +1,0 @@
-Package {
-    name: "pexvo_blood_core"
-    version: "0.1.0"
-    ffi: Ffi {
-        symbols: ["pexvo_bt_*"]
-    }
-}
