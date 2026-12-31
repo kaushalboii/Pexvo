@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PEXVO // Blood-Powered Free Torrent Streaming</title>
-  <meta name="description" content="A stupidly fast, zero-ad torrent & media streaming engine built in pure Blood 0.0.28 and benchmarked against Rust." />
+  <title>PEXVO: a stupidly fast torrent streamer</title>
+  <meta name="description" content="A stupidly fast, zero-ad, zero-backend torrent streamer inspired by blood-lang.org. Benchmarked in Blood 0.0.28 and Rust 1.100.1." />
   <meta name="theme-color" content="#0a0a0a" />
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
   <link rel="dns-prefetch" href="https://webtor.io" />
@@ -15,232 +15,284 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="./">
-        <img src="icon.svg" alt="Pexvo Blood logo" />
-        <span class="brand-word">PEX<span>VO</span></span>
-        <span class="brand-free">Blood 0.0.28</span>
-      </a>
+  <!-- Authentic blood-lang.org SVG ink displacement filters -->
+  <svg width="0" height="0" class="bs-ink-defs" aria-hidden="true">
+    <filter id="bs-ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n"></feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="1.4" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+    </filter>
+    <filter id="bs-stamp-ink" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n"></feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.8" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+    </filter>
+    <filter id="bs-stamp-ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n"></feTurbulence>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.8" xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+    </filter>
+  </svg>
+  <div class="bs-ink-grain" aria-hidden="true"></div>
 
-      <form id="omni-form" class="omni" autocomplete="off">
-        <input id="magnet-input" type="text" placeholder="magnet:?xt=urn:btih:... or drop a .torrent / video" aria-label="Magnet URI or infoHash" />
-        <button class="btn btn-primary btn-sm" type="submit">Load</button>
-      </form>
+  <div class="blood-sheet">
+    <!-- Hero (exact blood-lang.org lockup, corner bar, stamped lead, command bar) -->
+    <header id="dropzone" class="bs-hero" aria-label="Pexvo torrent streamer dropzone">
+      <div class="ink-field" aria-hidden="true"><canvas id="cv-hero-ink"></canvas></div>
 
-      <button id="engine-btn" class="engine-pill" type="button" title="Configure streaming engine backend">
-        <span id="engine-dot" class="dot blood"></span>
-        <span id="engine-label">Browser Mode</span>
-      </button>
-    </div>
-  </header>
+      <nav class="bs-corner" aria-label="Top navigation">
+        <a class="bs-corner-link" href="#bench">benchmarks</a>
+        <span class="bs-corner-rule" aria-hidden="true"></span>
+        <a class="bs-corner-link" href="https://github.com/kaushalboii/Pexvo/tree/blood" target="_blank" rel="noreferrer">blood</a>
+        <span class="bs-corner-rule" aria-hidden="true"></span>
+        <a class="bs-corner-link" href="https://github.com/kaushalboii/Pexvo/tree/rust" target="_blank" rel="noreferrer">rust</a>
+        <span class="bs-corner-rule" aria-hidden="true"></span>
+        <button id="engine-btn" class="bs-corner-btn" type="button" title="Configure streaming engine backend">
+          <span id="engine-dot" class="dot blood"></span>
+          <span id="engine-label">Zero-Backend</span>
+        </button>
+      </nav>
 
-  <main class="container">
-    <!-- Blood-lang.org inspired stark editorial hero -->
-    <section id="dropzone" class="dropzone" aria-label="Drop torrent or video file">
-      <span class="hero-kicker">Pure Blood · Zero-Copy sendfile · 0 Lint Findings</span>
-      <h1 class="hero-title">Stream torrents.<br /><em>Stupidly fast.</em></h1>
-      <p class="hero-sub">
-        Webtor-style streaming rebuilt from scratch with zero ads, zero tracking, and zero speed caps.
-        Powered by a pure <strong>Blood 0.0.28</strong> single-thread <span class="mono">kqueue</span> engine
-        with kernel <span class="mono">sendfile</span>, positional <span class="mono">pread</span>, BEP 3 HTTP tracker announce,
-        and live FFmpeg fMP4 / WebVTT pipelines — benchmarked head-to-head against <strong>Rust</strong>.
-      </p>
-      <div class="hero-actions">
-        <button id="pick-torrent-btn" class="btn btn-primary" type="button">Open .torrent</button>
-        <button id="pick-video-btn" class="btn" type="button">Play Local Video</button>
-        <button id="demo-btn" class="btn" type="button">Run Demo Stream</button>
-        <button id="pick-sub-btn" class="btn btn-ghost" type="button">+ .srt / .vtt</button>
-        <input id="torrent-file-input" type="file" accept=".torrent,application/x-bittorrent" hidden />
-        <input id="video-file-input" type="file" accept="video/*,audio/*,.mkv,.avi,.mov,.ts,.webm" hidden />
-        <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
-      </div>
-      <div class="hero-badges">
-        <span class="badge blood">kqueue / epoll</span>
-        <span class="badge blood">sendfile + pread</span>
-        <span class="badge blood">std.crypto.sha1 · 2.1 GB/s</span>
-        <span class="badge ok">0 Lint Findings</span>
-        <span class="badge">BEP 3 HTTP Tracker</span>
-        <span class="badge">FFmpeg fMP4 + SRT→VTT</span>
-        <span class="badge rust">vs Rust 1.100.1</span>
-      </div>
-    </section>
-
-    <!-- Swarm -> Cache -> You pipeline -->
-    <section id="status-card" class="card hidden" aria-label="Streaming pipeline status">
-      <div class="card-header">
-        <div style="min-width:0;flex:1">
-          <h2 id="torrent-title" class="card-title" style="word-break:break-word">Loaded Media</h2>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
-            <span id="torrent-hash" class="badge mono">infoHash</span>
-            <span id="torrent-size" class="badge">0 B</span>
-            <span id="torrent-trackers" class="badge">0 trackers</span>
-            <span id="transport-badge" class="badge blood">Blood Engine</span>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="copy-magnet-btn" class="btn btn-sm" type="button">Copy Magnet</button>
-          <button id="webrtc-btn" class="btn btn-sm hidden" type="button">WebRTC P2P</button>
-          <button id="clear-btn" class="btn btn-sm btn-ghost" type="button">Clear</button>
-        </div>
+      <div class="bs-lockup" role="banner">
+        <svg class="bs-lockup-drop" viewBox="354 297.48 316 450.54" fill="currentColor" aria-hidden="true">
+          <path d="M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z"></path>
+        </svg>
+        <div class="bs-lockup-word">PEX<span>VO</span></div>
       </div>
 
-      <div class="pipeline">
-        <div class="pipe-node">
-          <div class="pipe-icon">⇄</div>
-          <div style="min-width:0">
-            <div class="pipe-label">Swarm</div>
-            <div id="pipe-swarm-val" class="pipe-value">0 peers</div>
-            <div id="pipe-swarm-sub" class="pipe-sub">BEP 3 tracker ready</div>
+      <div class="bs-hero-sub">
+        <p class="bs-hero-lead">
+          a <a href="#bench" class="bs-stamp">stupidly fast</a> torrent streamer for the browser.<br />
+          <span class="bs-stamp alt">zero backend</span> with <span class="bs-stamp">no ads</span> and <span class="bs-stamp alt">instant play</span>.<br />
+          built in <a href="https://github.com/kaushalboii/Pexvo/tree/blood" target="_blank" rel="noreferrer" class="bs-stamp quiet">blood 0.0.28</a> &amp; <a href="https://github.com/kaushalboii/Pexvo/tree/rust" target="_blank" rel="noreferrer" class="bs-stamp quiet">rust 1.100.1</a>.
+        </p>
+
+        <p class="hero-note">
+          <strong>drop any .torrent or paste a magnet link.</strong> plays immediately online — zero server setup required.
+        </p>
+
+        <!-- Signature blood-lang.org install bar turned into torrent command bar -->
+        <div class="bs-install-bar">
+          <div class="bs-tabs" role="tablist" aria-label="Input source">
+            <button class="bs-tab-btn active" type="button" onclick="document.getElementById('magnet-input').focus()">magnet</button>
+            <button id="pick-torrent-btn" class="bs-tab-btn" type="button">.torrent</button>
+            <button id="pick-video-btn" class="bs-tab-btn" type="button">local video</button>
+            <button id="pick-sub-btn" class="bs-tab-btn" type="button">+ .srt/.vtt</button>
+            <button id="demo-btn" class="bs-tab-btn" type="button">demo stream</button>
           </div>
+          <form id="omni-form" class="bs-command" autocomplete="off">
+            <span class="bs-prompt">$</span>
+            <input id="magnet-input" type="text" placeholder="magnet:?xt=urn:btih:... or drop a .torrent file anywhere" aria-label="Magnet URI or infoHash" />
+            <button class="btn btn-primary btn-sm" type="submit">Play</button>
+          </form>
+          <input id="torrent-file-input" type="file" accept=".torrent,application/x-bittorrent" hidden />
+          <input id="video-file-input" type="file" accept="video/*,audio/*,.mkv,.avi,.mov,.ts,.webm" hidden />
+          <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
         </div>
-        <div id="pipe-link-1" class="pipe-link"></div>
-        <div class="pipe-node">
-          <div class="pipe-icon cache">▣</div>
-          <div style="min-width:0">
-            <div class="pipe-label">Cache</div>
-            <div id="pipe-cache-val" class="pipe-value">0%</div>
-            <div id="pipe-cache-sub" class="pipe-sub">Zero-copy kernel buffer</div>
-          </div>
-        </div>
-        <div id="pipe-link-2" class="pipe-link"></div>
-        <div class="pipe-node">
-          <div class="pipe-icon you">▶</div>
-          <div style="min-width:0">
-            <div class="pipe-label">You</div>
-            <div id="pipe-you-val" class="pipe-value">Unlimited</div>
-            <div id="pipe-you-sub" class="pipe-sub">No throttle · Direct HTTP 206</div>
-          </div>
+
+        <div class="bs-quick-meta">
+          <span><strong>5.1–7.1 GB/s</strong> Range 206</span>
+          <span><strong>0.068 ms</strong> p50 latency</span>
+          <span><strong>2.30 GB/s</strong> Blood SHA-1</span>
+          <span><strong>0 lint</strong> findings</span>
         </div>
       </div>
+    </header>
 
-      <div style="margin-top:12px">
+    <!-- Band 01: Live Stream Status Pipeline (hidden until media loaded) -->
+    <section id="status-card" class="bs-band hidden" aria-label="Streaming pipeline status">
+      <aside class="bs-rail">
+        <span class="bs-rail-num">01 / STREAM</span>
+        <h2 class="bs-rail-title">Pipeline</h2>
+        <p class="bs-rail-sub">Live bottleneck telemetry modeled on Webtor's Swarm → Cache → You flow.</p>
+      </aside>
+      <div class="bs-body">
+        <div class="pipeline-head">
+          <div style="min-width:0;flex:1">
+            <div id="torrent-title" style="font-size:1.05rem;font-weight:700;color:var(--rim);word-break:break-word">Loaded Media</div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <span id="torrent-hash" class="badge mono">infoHash</span>
+              <span id="torrent-size" class="badge">0 B</span>
+              <span id="torrent-trackers" class="badge">0 trackers</span>
+              <span id="transport-badge" class="badge blood">Zero-Backend</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button id="copy-magnet-btn" class="btn btn-sm" type="button">Copy Magnet</button>
+            <button id="webrtc-btn" class="btn btn-sm hidden" type="button">WebRTC P2P</button>
+            <button id="clear-btn" class="btn btn-sm btn-ghost" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="pipeline">
+          <div class="pipe-node">
+            <div class="pipe-icon">⇄</div>
+            <div style="min-width:0">
+              <div class="pipe-label">Swarm</div>
+              <div id="pipe-swarm-val" class="pipe-value">0 peers</div>
+              <div id="pipe-swarm-sub" class="pipe-sub">Waiting for network</div>
+            </div>
+          </div>
+          <div id="pipe-link-1" class="pipe-link"></div>
+          <div class="pipe-node">
+            <div class="pipe-icon cache">▣</div>
+            <div style="min-width:0">
+              <div class="pipe-label">Cache</div>
+              <div id="pipe-cache-val" class="pipe-value">0%</div>
+              <div id="pipe-cache-sub" class="pipe-sub">Zero-copy buffer</div>
+            </div>
+          </div>
+          <div id="pipe-link-2" class="pipe-link"></div>
+          <div class="pipe-node">
+            <div class="pipe-icon you">▶</div>
+            <div style="min-width:0">
+              <div class="pipe-label">You</div>
+              <div id="pipe-you-val" class="pipe-value">Unlimited</div>
+              <div id="pipe-you-sub" class="pipe-sub">No throttle · HTTP 206</div>
+            </div>
+          </div>
+        </div>
+
         <div class="progress"><span id="cache-progress-bar" style="width:0%"></span></div>
       </div>
     </section>
 
-    <!-- Player + File Tree -->
-    <section id="workspace-grid" class="player-grid hidden">
-      <div class="player-wrap">
-        <div class="player-mode-strip">
-          <div class="mode-pills" role="group" aria-label="Playback engine">
-            <button id="mode-instant-btn" class="mode-pill active" type="button" title="Zero-backend online stream (works for TCP/UDP + MKV torrents)">Instant Online</button>
-            <button id="mode-webrtc-btn" class="mode-pill" type="button" title="Pure browser WebRTC P2P via WebTorrent">WebRTC P2P</button>
-            <button id="mode-native-btn" class="mode-pill" type="button" title="Use direct HTML5 player or connected Rust/Blood backend">Direct / Backend</button>
+    <!-- Band 02: Player + File Tree (hidden until media loaded) -->
+    <section id="workspace-grid" class="bs-band hidden" aria-label="Video player and file list">
+      <aside class="bs-rail">
+        <span class="bs-rail-num">02 / PLAYER</span>
+        <h2 class="bs-rail-title">Watch</h2>
+        <p class="bs-rail-sub">Auto-switches between zero-backend Instant Online, WebRTC P2P, and your own Blood/Rust backend.</p>
+      </aside>
+      <div class="bs-body">
+        <div class="player-grid">
+          <div class="player-wrap">
+            <div class="player-mode-strip">
+              <div class="mode-pills" role="group" aria-label="Playback engine">
+                <button id="mode-instant-btn" class="mode-pill active" type="button">Instant Online</button>
+                <button id="mode-webrtc-btn" class="mode-pill" type="button">WebRTC P2P</button>
+                <button id="mode-native-btn" class="mode-pill" type="button">Direct / Backend</button>
+              </div>
+              <span id="playback-source-note" class="subtle">Zero-backend auto-play</span>
+            </div>
+            <video id="video-player" controls playsinline preload="metadata"></video>
+            <div id="embed-player" class="embed-player hidden"></div>
+            <div class="player-bar">
+              <div id="now-playing" class="player-title">Select a file to stream</div>
+              <div class="player-controls">
+                <select id="speed-select" class="btn btn-sm" aria-label="Playback speed">
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+                <button id="transcode-toggle-btn" class="btn btn-sm" type="button">Direct 206</button>
+                <button id="pip-btn" class="btn btn-sm" type="button">PiP</button>
+                <button id="copy-stream-btn" class="btn btn-sm" type="button">Copy Link</button>
+                <a id="download-active-btn" class="btn btn-sm btn-primary hidden" href="#" download>Download</a>
+              </div>
+            </div>
+            <div class="player-hint">
+              [Space] Play/Pause · [←/→] ±10s · [↑/↓] Volume · [F] Fullscreen · [M] Mute · Drop .srt/.vtt for subtitles
+            </div>
           </div>
-          <span id="playback-source-note" class="subtle">Zero-backend auto-play</span>
-        </div>
-        <video id="video-player" controls playsinline preload="metadata"></video>
-        <div id="embed-player" class="embed-player hidden"></div>
-        <div class="player-bar">
-          <div id="now-playing" class="player-title">Select a file to stream</div>
-          <div class="player-controls">
-            <select id="speed-select" class="btn btn-sm" aria-label="Playback speed">
-              <option value="0.75">0.75×</option>
-              <option value="1" selected>1×</option>
-              <option value="1.25">1.25×</option>
-              <option value="1.5">1.5×</option>
-              <option value="2">2×</option>
-            </select>
-            <button id="transcode-toggle-btn" class="btn btn-sm" type="button">Direct 206</button>
-            <button id="pip-btn" class="btn btn-sm" type="button">PiP</button>
-            <button id="copy-stream-btn" class="btn btn-sm" type="button">Copy URL</button>
-            <a id="download-active-btn" class="btn btn-sm btn-primary" href="#" download>Download</a>
+
+          <div class="file-panel">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+              <strong style="font-size:0.74rem;letter-spacing:0.1em;text-transform:uppercase">Files <span id="file-count" class="badge">0</span></strong>
+              <span id="stream-mode-badge" class="badge ok">Auto</span>
+            </div>
+            <input id="file-search" class="file-search" type="search" placeholder="filter: mkv, mp4, srt..." />
+            <div id="file-list" class="file-list"></div>
           </div>
-        </div>
-        <div class="player-hint">
-          Keys: [Space] Play/Pause · [←/→] ±10s · [↑/↓] Volume · [F] Fullscreen · [M] Mute · Drop .srt/.vtt for instant subtitles
         </div>
       </div>
-
-      <aside class="card" style="padding:14px">
-        <div class="card-header" style="margin-bottom:10px;padding-bottom:8px">
-          <h3 class="card-title">Files <span id="file-count" class="badge">0</span></h3>
-          <span id="stream-mode-badge" class="badge ok">Auto</span>
-        </div>
-        <input id="file-search" class="file-search" type="search" placeholder="filter: mkv, mp4, srt..." />
-        <div id="file-list" class="file-list"></div>
-      </aside>
     </section>
 
-    <!-- Insights Tabs -->
-    <section class="card">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="bench" type="button">Blood vs Rust Benchmarks</button>
-        <button class="tab" data-tab="probe" type="button">Codec Probe</button>
-        <button class="tab" data-tab="engines" type="button">Run Engines</button>
-      </div>
+    <!-- Band 03: Blood vs Rust Benchmarks + Codec Probe + Engines -->
+    <section id="bench" class="bs-band">
+      <aside class="bs-rail">
+        <span class="bs-rail-num">03 / DATA</span>
+        <h2 class="bs-rail-title">Measured</h2>
+        <p class="bs-rail-sub">Live head-to-head results on Apple Silicon arm64 across pure Blood 0.0.28 and Rust 1.100.1.</p>
+      </aside>
+      <div class="bs-body">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="bench" type="button">Benchmarks</button>
+          <button class="tab" data-tab="probe" type="button">Codec Probe</button>
+          <button class="tab" data-tab="engines" type="button">Engines</button>
+        </div>
 
-      <div id="tab-bench">
-        <div id="bench-summary" class="grid-4" style="margin-bottom:14px"></div>
-        <div id="bench-bars"></div>
-        <p id="bench-meta" class="subtle" style="font-size:0.72rem;margin:10px 0 0"></p>
-      </div>
+        <div id="tab-bench">
+          <div id="bench-summary" class="grid-4" style="margin-bottom:14px"></div>
+          <div id="bench-bars"></div>
+          <p id="bench-meta" class="subtle" style="font-size:0.72rem;margin:10px 0 0"></p>
+        </div>
 
-      <div id="tab-probe" class="hidden">
-        <p class="muted" style="font-size:0.82rem;margin:0 0 12px">
-          Live check modeled on Webtor's decode-probe. Shows which codecs your browser plays via zero-copy HTTP 206 Range vs when Pexvo switches to FFmpeg fragmented MP4 transcoding.
-        </p>
-        <div id="codec-grid" class="codec-grid"></div>
-      </div>
+        <div id="tab-probe" class="hidden">
+          <p class="muted" style="font-size:0.8rem;margin:0 0 12px">
+            Browser capability probe modeled on Webtor's decode-probe: detects native direct-play codecs vs FFmpeg fMP4 transcoding.
+          </p>
+          <div id="codec-grid" class="codec-grid"></div>
+        </div>
 
-      <div id="tab-engines" class="hidden">
-        <div class="grid-2">
-          <div class="stat-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-              <strong style="color:var(--red-hi)">BLOOD 0.0.28</strong>
-              <span class="badge blood">branch: blood</span>
-            </div>
-            <p class="muted" style="font-size:0.78rem;margin:0 0 10px">
-              Single-thread kqueue/epoll server · zero-copy sendfile + positional pread · native std.crypto.sha1 · BEP 3 HTTP tracker · FFmpeg fMP4 &amp; WebVTT · 0 lint findings.
-            </p>
-            <pre class="code">git checkout blood
+        <div id="tab-engines" class="hidden">
+          <div class="grid-2">
+            <div class="stat-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <strong style="color:var(--danger)">BLOOD 0.0.28</strong>
+                <span class="badge blood">branch: blood</span>
+              </div>
+              <p class="muted" style="font-size:0.76rem;margin:0 0 10px">
+                Single-thread kqueue/epoll · zero-copy sendfile + positional pread · std.crypto.sha1 (2.3 GB/s) · BEP 3 HTTP tracker · FFmpeg fMP4 &amp; SRT→VTT · 0 lint findings.
+              </p>
+              <pre class="code">git checkout blood
 cd backend-blood
 blood check &amp;&amp; blood test &amp;&amp; blood lint
 blood run --release</pre>
-          </div>
-          <div class="stat-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-              <strong style="color:#fdba74">RUST 1.100.1</strong>
-              <span class="badge rust">branch: rust</span>
             </div>
-            <p class="muted" style="font-size:0.78rem;margin:0 0 10px">
-              Multithreaded zero-dep server · HTTP 206 Range + pread · BEP 3 tracker · FFmpeg fMP4 &amp; WebVTT · lowest memory footprint &amp; mature production ecosystem.
-            </p>
-            <pre class="code">git checkout rust
+            <div class="stat-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <strong style="color:#fdba74">RUST 1.100.1</strong>
+                <span class="badge rust">branch: rust</span>
+              </div>
+              <p class="muted" style="font-size:0.76rem;margin:0 0 10px">
+                Multithreaded zero-dep server · HTTP 206 Range + pread (7.1 GB/s) · BEP 3 tracker · FFmpeg fMP4 &amp; WebVTT · 5.8 MB peak RSS · mature production ecosystem.
+              </p>
+              <pre class="code">git checkout rust
 cargo run --release \
   --manifest-path backend-rust/Cargo.toml</pre>
+            </div>
           </div>
         </div>
       </div>
     </section>
-  </main>
 
-  <footer class="footer">
-    <div><strong>PEXVO</strong> // Free, ad-free, open-source streaming. Only stream media you have rights to access.</div>
-    <div style="display:flex;gap:16px">
-      <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">blood-lang.org</a>
-      <a href="https://github.com/kaushalboii/Pexvo/tree/blood" target="_blank" rel="noreferrer">branch: blood</a>
-      <a href="https://github.com/kaushalboii/Pexvo/tree/rust" target="_blank" rel="noreferrer">branch: rust</a>
-    </div>
-  </footer>
+    <footer class="bs-footer">
+      <div><strong>PEXVO</strong> // free, ad-free, open-source torrent streaming. only stream media you have rights to access.</div>
+      <div style="display:flex;gap:16px">
+        <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">blood-lang.org</a>
+        <a href="https://github.com/kaushalboii/Pexvo" target="_blank" rel="noreferrer">github</a>
+        <a href="https://github.com/kaushalboii/Pexvo/tree/blood" target="_blank" rel="noreferrer">branch: blood</a>
+        <a href="https://github.com/kaushalboii/Pexvo/tree/rust" target="_blank" rel="noreferrer">branch: rust</a>
+      </div>
+    </footer>
+  </div>
 
   <dialog id="engine-dialog">
     <form method="dialog" class="dialog-body">
       <div style="display:flex;align-items:center;justify-content:space-between">
-        <h3 class="card-title" style="margin:0">Streaming Engine</h3>
+        <h3 class="bs-rail-title" style="font-size:1.25rem;margin:0">Streaming Engine</h3>
         <button class="btn btn-sm btn-ghost" value="cancel" type="submit">Close</button>
       </div>
-      <p class="muted" style="font-size:0.8rem;margin:0">
-        Connect to your local or self-hosted <strong>Blood</strong> (<span class="mono">:8081</span>) or <strong>Rust</strong> (<span class="mono">:8080</span>) Pexvo backend, or stay in Browser Mode.
+      <p class="muted" style="font-size:0.78rem;margin:0">
+        Connect to a self-hosted <strong>Blood</strong> (:8081) or <strong>Rust</strong> (:8080) backend, or stay in <strong>Zero-Backend Auto-Play</strong>.
       </p>
       <div class="field">
         <label for="backend-url-input">Backend URL</label>
         <input id="backend-url-input" type="url" placeholder="http://127.0.0.1:8081" />
       </div>
-      <div id="backend-probe-status" class="muted mono" style="font-size:0.75rem">Not connected</div>
+      <div id="backend-probe-status" class="muted mono" style="font-size:0.74rem">Not connected</div>
       <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
-        <button id="use-browser-btn" class="btn btn-sm" type="button">Browser Mode</button>
+        <button id="use-browser-btn" class="btn btn-sm" type="button">Zero-Backend</button>
         <button id="connect-backend-btn" class="btn btn-sm btn-primary" type="button">Test &amp; Connect</button>
       </div>
     </form>
@@ -248,6 +300,45 @@ cargo run --release \
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <!-- Subtle organic crimson ink-field canvas (zero deps, respects prefers-reduced-motion) -->
+  <script>
+    (function () {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var cv = document.getElementById('cv-hero-ink');
+      if (!cv || !cv.getContext) return;
+      var ctx = cv.getContext('2d');
+      var w = 0, h = 0, t = 0;
+      var blobs = [
+        { x: 0.25, y: 0.35, r: 0.28, sx: 0.14, sy: 0.11, p: 0.4, a: 0.13 },
+        { x: 0.72, y: 0.38, r: 0.26, sx: 0.11, sy: 0.16, p: 2.1, a: 0.11 },
+        { x: 0.50, y: 0.62, r: 0.34, sx: 0.09, sy: 0.08, p: 4.0, a: 0.09 }
+      ];
+      function resize() {
+        w = cv.width = cv.offsetWidth || window.innerWidth;
+        h = cv.height = cv.offsetHeight || 520;
+      }
+      function frame() {
+        t += 0.008;
+        ctx.clearRect(0, 0, w, h);
+        for (var i = 0; i < blobs.length; i++) {
+          var b = blobs[i];
+          var cx = (b.x + Math.sin(t * b.sx * 10 + b.p) * 0.08) * w;
+          var cy = (b.y + Math.cos(t * b.sy * 10 + b.p) * 0.09) * h;
+          var rad = b.r * Math.min(w, h) * 1.45;
+          var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+          g.addColorStop(0, 'rgba(220,31,58,' + b.a + ')');
+          g.addColorStop(0.55, 'rgba(220,31,58,' + (b.a * 0.35) + ')');
+          g.addColorStop(1, 'rgba(220,31,58,0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, w, h);
+        }
+        requestAnimationFrame(frame);
+      }
+      resize();
+      window.addEventListener('resize', resize, { passive: true });
+      requestAnimationFrame(frame);
+    })();
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
