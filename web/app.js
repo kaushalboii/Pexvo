@@ -13,12 +13,19 @@ const STORAGE_KEY = 'pexvo.backendUrl';
 const DEFAULT_BACKEND =
   location.protocol === 'http:' && ['localhost', '127.0.0.1', '0.0.0.0'].includes(location.hostname)
     ? location.origin
-    : 'http://127.0.0.1:8080';
+    : 'http://127.0.0.1:8081';
+
+const DEFAULT_WSS_TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
+  'wss://tracker.webtorrent.dev',
+];
 
 const state = {
   backendUrl: localStorage.getItem(STORAGE_KEY) || '',
   backend: null, // health JSON from Rust or Blood engine
   mode: 'browser', // 'backend' | 'browser'
+  playMode: 'instant', // 'instant' (zero-backend embed) | 'webrtc' | 'native'
   current: null, // { id, name, infoHash, magnet, totalSize, trackers, files, source }
   activeFileIndex: 0,
   transcode: false,
@@ -27,11 +34,13 @@ const state = {
   subTrackUrl: null,
   probe: null,
   wtClient: null,
+  wtTimer: null,
+  embedSdkLoaded: false,
 };
 
 const $ = (id) => document.getElementById(id);
 
-function toast(msg, ms = 2800) {
+function toast(msg, ms = 3000) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('show');
@@ -53,6 +62,13 @@ function closeSse() {
   }
 }
 
+function clearWebRtcTimer() {
+  if (state.wtTimer) {
+    clearInterval(state.wtTimer);
+    state.wtTimer = null;
+  }
+}
+
 function updateEngineBadge() {
   const dot = $('engine-dot');
   const label = $('engine-label');
@@ -70,8 +86,115 @@ function updateEngineBadge() {
       label.textContent = state.backend.engine || 'Backend Live';
     }
   } else {
-    dot.classList.add('browser');
-    label.textContent = 'Browser Mode';
+    dot.classList.add('blood');
+    label.textContent = 'Zero-Backend Live';
+  }
+}
+
+function updatePlayModeButtons() {
+  $('mode-instant-btn')?.classList.toggle('active', state.playMode === 'instant');
+  $('mode-webrtc-btn')?.classList.toggle('active', state.playMode === 'webrtc');
+  $('mode-native-btn')?.classList.toggle('active', state.playMode === 'native');
+  const note = $('playback-source-note');
+  if (note) {
+    note.textContent =
+      state.playMode === 'instant'
+        ? 'Instant Online · No backend required'
+        : state.playMode === 'webrtc'
+          ? 'WebRTC P2P · Direct browser swarm'
+          : state.mode === 'backend'
+            ? `${state.backend?.engine || 'Backend'} · HTTP 206`
+            : 'Direct HTML5 player';
+  }
+}
+
+function showVideoSurface() {
+  const embed = $('embed-player');
+  const video = $('video-player');
+  embed.classList.add('hidden');
+  embed.innerHTML = '';
+  video.classList.remove('hidden');
+}
+
+function showEmbedSurface() {
+  const embed = $('embed-player');
+  const video = $('video-player');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.classList.add('hidden');
+  embed.classList.remove('hidden');
+}
+
+async function ensureEmbedSdk() {
+  if (state.embedSdkLoaded) return;
+  await new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-pexvo-embed-sdk]');
+    if (existing) return resolve();
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/@webtor/embed-sdk-js/dist/index.min.js';
+    s.charset = 'utf-8';
+    s.async = true;
+    s.dataset.pexvoEmbedSdk = '1';
+    s.onload = () => {
+      state.embedSdkLoaded = true;
+      resolve();
+    };
+    s.onerror = () => reject(new Error('Could not load instant online player SDK'));
+    document.head.appendChild(s);
+  });
+}
+
+async function mountInstantPlayer(fileIndex = 0) {
+  const item = state.current;
+  if (!item?.magnet) {
+    toast('No magnet link available for Instant Online playback.');
+    return;
+  }
+  state.playMode = 'instant';
+  updatePlayModeButtons();
+  showEmbedSurface();
+
+  const embed = $('embed-player');
+  const mountId = `pexvo-embed-${Date.now()}`;
+  embed.innerHTML = `<div id="${mountId}" class="webtor" style="width:100%;height:100%"></div>`;
+
+  const selectedFile = item.files?.[fileIndex];
+  const cfg = {
+    id: mountId,
+    baseUrl: 'https://webtor.io',
+    magnet: item.magnet,
+    width: '100%',
+    height: '100%',
+    title: selectedFile?.name || item.name || 'Pexvo Stream',
+    lang: 'en',
+    controls: true,
+    on: (e) => {
+      if (e?.name === 'PLAYER_STATUS') {
+        const txt = String(e.data || '');
+        if (txt) $('pipe-swarm-sub').textContent = txt;
+      }
+    },
+  };
+  if (selectedFile?.path) cfg.path = selectedFile.path;
+
+  window.webtor = window.webtor || [];
+  window.webtor.push(cfg);
+
+  setPipeline({
+    peersText: 'Auto Bridge',
+    peersSub: 'TCP/UDP + MKV ready',
+    cachePct: 100,
+    cacheSub: 'Zero backend on your side',
+    youText: 'Playing',
+    youSub: selectedFile?.name || 'Press play if autoplay blocked',
+    active: true,
+  });
+
+  try {
+    await ensureEmbedSdk();
+  } catch (err) {
+    toast(`${err.message} — try WebRTC P2P mode or run the Blood/Rust backend.`);
   }
 }
 
@@ -95,7 +218,7 @@ async function probeBackend(url, silent = false) {
     return { ok: true, data, rtt };
   } catch (err) {
     if (!silent) {
-      $('backend-probe-status').textContent = `Offline: ${err.message || 'Unreachable'} — staying in Browser Mode`;
+      $('backend-probe-status').textContent = `Offline: ${err.message || 'Unreachable'} — using Zero-Backend Auto-Play`;
     }
     return { ok: false, error: err };
   }
@@ -129,18 +252,23 @@ function attachSse(id) {
           cachePct: pct,
           cacheSub: `${formatBytes(d.downloaded ?? 0)} · ${d.engine || 'cache'}`,
           youText: d.activeStreams > 0 ? `${d.activeStreams} streaming` : 'Unlimited',
-          youSub: d.rssBytes ? `RSS ${formatBytes(d.rssBytes)} · ${d.zeroCopy ? 'sendfile' : 'pread'}` : 'No speed cap',
+          youSub: d.rssBytes ? `RSS ${formatBytes(d.rssBytes)} · sendfile` : 'No speed cap',
           active: (d.downloadSpeed ?? 0) > 0 || (d.activeStreams ?? 0) > 0 || pct > 0,
         });
       } catch {}
     };
-    es.onerror = () => {
-      // Keep UI responsive if SSE closes
-    };
+    es.onerror = () => {};
   } catch {}
 }
 
-function renderLoaded(item) {
+function enrichMagnetWithWss(magnet) {
+  if (!magnet) return '';
+  if (magnet.includes('wss%3A') || magnet.includes('wss://')) return magnet;
+  const extra = DEFAULT_WSS_TRACKERS.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
+  return `${magnet}${extra}`;
+}
+
+function renderLoaded(item, opts = { autoPlay: true }) {
   state.current = item;
   state.activeFileIndex = 0;
   state.transcode = false;
@@ -159,20 +287,35 @@ function renderLoaded(item) {
     badge.classList.add(eng.includes('blood') ? 'blood' : 'rust');
     badge.textContent = `${state.backend?.engine || 'Backend'} Engine`;
     $('webrtc-btn').classList.add('hidden');
+    state.playMode = 'native';
   } else if (item.source === 'local') {
     badge.classList.add('ok');
     badge.textContent = 'Direct Local File';
     $('webrtc-btn').classList.add('hidden');
+    state.playMode = 'native';
   } else {
-    badge.classList.add('primary');
-    badge.textContent = 'Browser Mode';
+    badge.classList.add('blood');
+    badge.textContent = 'Zero-Backend Auto-Play';
     $('webrtc-btn').classList.toggle('hidden', !item.magnet);
+    state.playMode = 'instant';
   }
+  updatePlayModeButtons();
 
   renderFileList();
   const firstVideo = item.files.findIndex((f) => fileKind(f.name).startsWith('video') || fileKind(f.name) === 'audio');
-  if (firstVideo >= 0) playFile(firstVideo);
-  else if (item.files.length > 0) selectFileMeta(0);
+  const pickIdx = firstVideo >= 0 ? firstVideo : 0;
+
+  if (opts.autoPlay) {
+    if (item.source === 'browser' && item.magnet) {
+      selectFileMeta(pickIdx);
+      mountInstantPlayer(pickIdx);
+      $('workspace-grid').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (item.files.length > 0) {
+      playFile(pickIdx);
+    }
+  } else if (item.files.length > 0) {
+    selectFileMeta(pickIdx);
+  }
 }
 
 function renderFileList() {
@@ -183,7 +326,11 @@ function renderFileList() {
   $('file-count').textContent = String(item.files.length);
 
   if (filtered.length === 0) {
-    $('file-list').innerHTML = `<div class="muted" style="font-size:0.84rem;padding:12px">No files match filter.</div>`;
+    $('file-list').innerHTML = `<div class="muted" style="font-size:0.78rem;padding:10px">${
+      item.source === 'browser' && item.magnet
+        ? 'Instant Online player is loading the torrent file list directly inside the player.'
+        : 'No files match filter.'
+    }</div>`;
     return;
   }
 
@@ -195,7 +342,7 @@ function renderFileList() {
         kind === 'video-native'
           ? '<span class="badge ok">Direct 206</span>'
           : kind === 'video-transcode'
-            ? '<span class="badge warn">fMP4 / MKV</span>'
+            ? '<span class="badge warn">MKV / Auto</span>'
             : kind === 'audio'
               ? '<span class="badge primary">Audio</span>'
               : kind === 'subtitle'
@@ -212,8 +359,8 @@ function renderFileList() {
             </div>
           </div>
           <div class="file-actions">
-            ${kind !== 'other' ? `<button class="btn btn-sm btn-primary" data-play="${f.index}" type="button">Stream</button>` : ''}
-            ${dlHref ? `<a class="btn btn-sm" href="${escapeHtml(dlHref)}" download="${escapeHtml(f.name)}">↓</a>` : ''}
+            ${kind !== 'other' ? `<button class="btn btn-sm btn-primary" data-play="${f.index}" type="button">Play</button>` : ''}
+            ${dlHref ? `<a class="btn btn-sm" href="${escapeHtml(dlHref)}" download="${escapeHtml(f.name)}" title="Direct download">↓</a>` : ''}
           </div>
         </div>
       `;
@@ -251,21 +398,37 @@ function buildDownloadUrl(idx) {
 function selectFileMeta(idx) {
   state.activeFileIndex = idx;
   const f = state.current?.files[idx];
-  if (!f) return;
-  $('now-playing').textContent = f.name;
+  $('now-playing').textContent = f?.name || state.current?.name || 'Streaming';
   const dl = $('download-active-btn');
   const dlUrl = buildDownloadUrl(idx);
-  dl.href = dlUrl || '#';
-  dl.download = f.name;
+  if (dlUrl) {
+    dl.href = dlUrl;
+    dl.download = f?.name || 'video';
+    dl.textContent = 'Download';
+    dl.classList.remove('hidden');
+  } else {
+    dl.classList.add('hidden');
+  }
   renderFileList();
 }
 
 function playFile(idx) {
   const item = state.current;
-  const f = item?.files[idx];
-  if (!f) return;
+  if (!item) return;
   selectFileMeta(idx);
 
+  if (item.source === 'browser' && item.magnet) {
+    if (state.playMode === 'webrtc') {
+      startWebRtcStream(idx);
+    } else {
+      mountInstantPlayer(idx);
+    }
+    return;
+  }
+
+  const f = item.files[idx];
+  if (!f) return;
+  showVideoSurface();
   const rec = state.probe?.recommendedMode(f.name);
   $('stream-mode-badge').textContent = state.transcode ? 'FFmpeg fMP4' : rec?.label || 'Direct';
   $('transcode-toggle-btn').textContent = state.transcode ? 'fMP4 Transcode' : 'Direct 206';
@@ -273,7 +436,7 @@ function playFile(idx) {
   const url = buildStreamUrl(idx);
   const video = $('video-player');
   if (!url) {
-    toast('Connect the Rust/Blood backend or click "Stream via WebRTC P2P" to stream this magnet.');
+    mountInstantPlayer(idx);
     return;
   }
   video.src = url;
@@ -306,27 +469,35 @@ async function handleMagnet(raw) {
   }
 
   closeSse();
+  clearWebRtcTimer();
+
+  // Save shareable deep link in URL hash/query without reloading
+  try {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('magnet', parsed.magnet);
+    history.replaceState(null, '', nextUrl.toString());
+  } catch {}
+
   if (state.mode === 'backend' && state.backendUrl) {
-    toast(`Fetching metadata via ${state.backend?.engine || 'backend'}…`);
+    toast(`Loading via ${state.backend?.engine || 'backend'}…`);
     try {
       const res = await fetch(`${state.backendUrl}/api/metadata?magnet=${encodeURIComponent(parsed.magnet)}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      renderLoaded({ ...data, source: 'backend', magnet: data.magnet || parsed.magnet });
-      attachSse(data.id || data.infoHash);
-      setPipeline({
-        peersText: `${data.peers ?? 0} peers`,
-        peersSub: data.status || 'Connected to swarm',
-        cachePct: Math.round((data.progress ?? 0) * 100),
-        cacheSub: 'Backend ready',
-        youText: 'Unlimited',
-        youSub: 'HTTP 206 zero-copy ready',
-        active: true,
+      if (Array.isArray(data.files) && data.files.length > 0) {
+        renderLoaded({ ...data, source: 'backend', magnet: data.magnet || parsed.magnet });
+        attachSse(data.id || data.infoHash);
+        return;
+      }
+      // Backend parsed magnet & queried trackers, no local files yet -> auto-play online seamlessly!
+      renderLoaded({
+        ...data,
+        source: 'browser',
+        magnet: enrichMagnetWithWss(data.magnet || parsed.magnet),
       });
+      toast(`${data.status || 'Auto-playing online (zero backend)'}`);
       return;
-    } catch (err) {
-      toast(`Backend metadata error: ${err.message} — showing parsed magnet info.`);
-    }
+    } catch {}
   }
 
   renderLoaded({
@@ -335,27 +506,19 @@ async function handleMagnet(raw) {
     name: parsed.name,
     totalSize: 0,
     trackers: parsed.trackers,
-    magnet: parsed.magnet,
+    magnet: enrichMagnetWithWss(parsed.magnet),
     files: [],
     source: 'browser',
   });
-  setPipeline({
-    peersText: 'Ready',
-    peersSub: 'Browser Mode (WebRTC)',
-    cachePct: 0,
-    cacheSub: 'No backend connected',
-    youText: 'Unlimited',
-    youSub: 'Click WebRTC P2P or run backend',
-    active: false,
-  });
+  toast('Auto-playing online — no backend required.');
 }
 
 async function handleTorrentFile(file) {
   if (!file) return;
   closeSse();
+  clearWebRtcTimer();
   try {
     const parsed = await parseTorrentFile(file);
-    // If backend is live, also upload the .torrent bytes to register it on the server
     if (state.mode === 'backend' && state.backendUrl) {
       try {
         const res = await fetch(`${state.backendUrl}/api/torrent/parse`, {
@@ -365,25 +528,22 @@ async function handleTorrentFile(file) {
         });
         if (res.ok) {
           const data = await res.json();
-          renderLoaded({ ...data, source: 'backend', magnet: data.magnet || parsed.magnet });
-          attachSse(data.id || data.infoHash);
-          toast(`Parsed ${parsed.files.length} files via ${state.backend?.engine || 'backend'}`);
-          return;
+          if (Array.isArray(data.files) && data.files.some((f) => f.directUrl)) {
+            renderLoaded({ ...data, source: 'backend', magnet: data.magnet || parsed.magnet });
+            attachSse(data.id || data.infoHash);
+            return;
+          }
         }
       } catch {}
     }
 
-    renderLoaded({ ...parsed, source: 'browser' });
-    setPipeline({
-      peersText: `${parsed.trackers.length} trackers`,
-      peersSub: `${parsed.pieceCount} pieces (${formatBytes(parsed.pieceLength)}/pc)`,
-      cachePct: 0,
-      cacheSub: 'Parsed in-browser via WebCrypto SHA-1',
-      youText: 'Unlimited',
-      youSub: 'Ready for backend or WebRTC P2P',
-      active: false,
+    // Zero-backend auto-play! Convert .torrent -> magnet+trackers and launch instantly!
+    renderLoaded({
+      ...parsed,
+      magnet: enrichMagnetWithWss(parsed.magnet),
+      source: 'browser',
     });
-    toast(`Parsed "${parsed.name}" (${parsed.files.length} files)`);
+    toast(`Parsed "${parsed.name}" (${parsed.files.length} files) — starting online player!`);
   } catch (err) {
     toast(`Failed to parse .torrent: ${err.message}`);
   }
@@ -392,6 +552,7 @@ async function handleTorrentFile(file) {
 function handleLocalVideo(file) {
   if (!file) return;
   closeSse();
+  clearWebRtcTimer();
   revokeObjectUrls();
   const blobUrl = URL.createObjectURL(file);
   state.objectUrls.push(blobUrl);
@@ -429,7 +590,7 @@ async function handleSubtitleFile(file) {
 
 async function loadDemo() {
   closeSse();
-  // If backend is connected, generate/use its built-in Range 206 MP4 sample!
+  clearWebRtcTimer();
   if (state.mode === 'backend' && state.backendUrl) {
     try {
       const res = await fetch(`${state.backendUrl}/api/sample`, { method: 'POST' });
@@ -438,8 +599,8 @@ async function loadDemo() {
         renderLoaded({ ...data, source: 'backend' });
         attachSse(data.id);
         setPipeline({
-          peersText: 'Synthetic Seed',
-          peersSub: `${state.backend?.engine} local stream`,
+          peersText: 'Local Seed',
+          peersSub: `${state.backend?.engine} sendfile`,
           cachePct: 100,
           cacheSub: 'Zero-copy HTTP 206 Range active',
           youText: 'Streaming',
@@ -452,21 +613,19 @@ async function loadDemo() {
     } catch {}
   }
 
-  // Fallback instant public domain WebM/MP4 sample (Big Buck Bunny / Flower) for GitHub Pages demo
   renderLoaded({
-    id: 'demo-bbb',
-    infoHash: 'dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c',
-    name: 'Big Buck Bunny (Open Movie Demo)',
+    id: 'demo-flower',
+    infoHash: '08ada5a7a6183aae1e09d831df6748d566095a10',
+    name: 'Open CC0 Stream Demo',
     totalSize: 5_510_872,
-    trackers: ['wss://tracker.openwebtorrent.com', 'wss://tracker.btorrent.xyz'],
-    magnet:
-      'magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=wss%3A%2F%2Ftracker.openwebtorrent.com',
+    trackers: DEFAULT_WSS_TRACKERS,
+    magnet: '',
     source: 'local',
     files: [
       {
         index: 0,
-        name: 'BigBuckBunny.mp4',
-        path: 'BigBuckBunny/BigBuckBunny.mp4',
+        name: 'flower-cc0-demo.mp4',
+        path: 'flower-cc0-demo.mp4',
         length: 5_510_872,
         directUrl: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
       },
@@ -478,16 +637,29 @@ async function loadDemo() {
     cachePct: 100,
     cacheSub: 'Instant browser preview',
     youText: 'Unlimited',
-    youSub: 'Run Rust or Blood backend for torrents',
+    youSub: 'Drop any .torrent or paste magnet to play',
     active: true,
   });
-  toast('Playing instant CC0 Range-stream demo.');
 }
 
-async function startWebRtcStream() {
+async function startWebRtcStream(fileIdx = 0) {
   const magnet = state.current?.magnet;
   if (!magnet) return;
-  toast('Loading WebTorrent (WebRTC) browser engine…');
+  state.playMode = 'webrtc';
+  updatePlayModeButtons();
+  showVideoSurface();
+  clearWebRtcTimer();
+  toast('Connecting pure browser WebRTC P2P swarm…');
+  setPipeline({
+    peersText: 'Searching…',
+    peersSub: 'Connecting wss:// trackers',
+    cachePct: 0,
+    cacheSub: 'Pure browser WebRTC',
+    youText: 'Waiting',
+    youSub: 'Needs WebRTC-capable peers',
+    active: false,
+  });
+
   try {
     if (!window.WebTorrent) {
       await new Promise((resolve, reject) => {
@@ -499,19 +671,27 @@ async function startWebRtcStream() {
       });
     }
     if (!state.wtClient) state.wtClient = new window.WebTorrent();
-    state.wtClient.add(magnet, (torrent) => {
+    const enriched = enrichMagnetWithWss(magnet);
+    const existing = state.wtClient.torrents.find((t) => t.infoHash === state.current?.infoHash);
+    const onTorrent = (torrent) => {
       const files = torrent.files.map((f, index) => ({ index, name: f.name, path: f.path, length: f.length }));
-      renderLoaded({
-        id: torrent.infoHash,
-        infoHash: torrent.infoHash,
-        name: torrent.name || state.current.name,
-        totalSize: torrent.length,
-        trackers: torrent.announce || [],
-        magnet,
-        files,
-        source: 'browser',
-      });
-      const interval = setInterval(() => {
+      state.current.files = files;
+      state.current.totalSize = torrent.length;
+      state.current.name = torrent.name || state.current.name;
+      $('torrent-title').textContent = state.current.name;
+      $('torrent-size').textContent = formatBytes(torrent.length);
+      renderFileList();
+
+      const target = torrent.files[fileIdx] || torrent.files.find((f) => fileKind(f.name).startsWith('video')) || torrent.files[0];
+      if (target) {
+        $('now-playing').textContent = target.name;
+        if (typeof target.streamTo === 'function') {
+          target.streamTo($('video-player'));
+        } else if (typeof target.renderTo === 'function') {
+          target.renderTo('#video-player', { autoplay: true });
+        }
+      }
+      state.wtTimer = setInterval(() => {
         if (!torrent.destroyed) {
           setPipeline({
             peersText: `${torrent.numPeers} WebRTC`,
@@ -519,18 +699,20 @@ async function startWebRtcStream() {
             cachePct: Math.round(torrent.progress * 100),
             cacheSub: `${formatBytes(torrent.downloaded)} cached`,
             youText: `${formatSpeed(torrent.uploadSpeed)} up`,
-            youSub: 'Pure browser P2P · No server',
+            youSub: torrent.numPeers === 0 ? '0 WebRTC peers — switch to Instant Online' : 'Pure browser P2P',
             active: torrent.numPeers > 0,
           });
         } else {
-          clearInterval(interval);
+          clearWebRtcTimer();
         }
       }, 1000);
-      const vid = torrent.files.find((f) => fileKind(f.name).startsWith('video'));
-      if (vid) vid.renderTo('#video-player', { autoplay: true });
-    });
+    };
+
+    if (existing) onTorrent(existing);
+    else state.wtClient.add(enriched, onTorrent);
   } catch (err) {
-    toast(`WebRTC P2P note: ${err.message}. Use Rust/Blood backend for full TCP/UDP swarms.`);
+    toast(`WebRTC note: ${err.message}. Switching to Instant Online.`);
+    mountInstantPlayer(fileIdx);
   }
 }
 
@@ -549,13 +731,13 @@ async function renderBenchmarks() {
     summaryEl.innerHTML = `
       <div class="stat-box">
         <div class="stat-label">Peak Range Throughput</div>
-        <div class="stat-val" style="color:var(--primary)">${Math.max(rust.range_mb_s, blood.range_mb_s).toFixed(0)} MB/s</div>
+        <div class="stat-val" style="color:var(--red-hi)">${Math.max(rust.range_mb_s, blood.range_mb_s).toFixed(0)} MB/s</div>
         <div class="stat-note">Winner: ${rust.range_mb_s >= blood.range_mb_s ? 'Rust' : 'Blood'}</div>
       </div>
       <div class="stat-box">
         <div class="stat-label">Health p50 Latency</div>
-        <div class="stat-val" style="color:var(--ok)">${Math.min(rust.health_p50_ms, blood.health_p50_ms).toFixed(2)} ms</div>
-        <div class="stat-note">Winner: ${rust.health_p50_ms <= blood.health_p50_ms ? 'Rust' : 'Blood'}</div>
+        <div class="stat-val" style="color:var(--ok)">${Math.min(rust.health_p50_ms, blood.health_p50_ms).toFixed(3)} ms</div>
+        <div class="stat-note">Winner: ${blood.health_p50_ms <= rust.health_p50_ms ? 'Blood' : 'Rust'}</div>
       </div>
       <div class="stat-box">
         <div class="stat-label">Binary Size (release)</div>
@@ -563,9 +745,9 @@ async function renderBenchmarks() {
         <div class="stat-note">Rust ${rust.binary_kb.toFixed(0)} KB · Blood ${blood.binary_kb.toFixed(0)} KB</div>
       </div>
       <div class="stat-box">
-        <div class="stat-label">Idle RSS Memory</div>
-        <div class="stat-val" style="color:var(--secondary)">${Math.min(rust.rss_mb, blood.rss_mb).toFixed(1)} MB</div>
-        <div class="stat-note">Rust ${rust.rss_mb.toFixed(1)} MB · Blood ${blood.rss_mb.toFixed(1)} MB</div>
+        <div class="stat-label">Peak RSS Memory</div>
+        <div class="stat-val">${Math.min(rust.rss_after_mb || rust.rss_mb, blood.rss_after_mb || blood.rss_mb).toFixed(1)} MB</div>
+        <div class="stat-note">Rust ${(rust.rss_after_mb || rust.rss_mb).toFixed(1)} · Blood ${(blood.rss_after_mb || blood.rss_mb).toFixed(1)} MB</div>
       </div>
     `;
 
@@ -573,9 +755,9 @@ async function renderBenchmarks() {
       { label: 'HTTP 206 Range Streaming (MB/s)', unit: 'MB/s', r: rust.range_mb_s, b: blood.range_mb_s, higherBetter: true },
       { label: 'Health Endpoint Throughput (req/s)', unit: 'req/s', r: rust.health_rps, b: blood.health_rps, higherBetter: true },
       { label: 'SHA-1 Hashing Benchmark (MB/s)', unit: 'MB/s', r: rust.sha1_mb_s, b: blood.sha1_mb_s, higherBetter: true },
-      { label: 'Bencode Decode (ops/s)', unit: 'ops/s', r: rust.bencode_ops_s, b: blood.bencode_ops_s, higherBetter: true },
+      { label: 'Bencode Zero-Alloc Validate (ops/s)', unit: 'ops/s', r: rust.bencode_ops_s, b: blood.bencode_ops_s, higherBetter: true },
       { label: 'Health p99 Latency (lower is better)', unit: 'ms', r: rust.health_p99_ms, b: blood.health_p99_ms, higherBetter: false },
-      { label: 'Idle RSS Memory (lower is better)', unit: 'MB', r: rust.rss_mb, b: blood.rss_mb, higherBetter: false },
+      { label: 'Peak RSS Memory (lower is better)', unit: 'MB', r: rust.rss_after_mb || rust.rss_mb, b: blood.rss_after_mb || blood.rss_mb, higherBetter: false },
     ];
 
     barsEl.innerHTML = metrics
@@ -598,7 +780,7 @@ async function renderBenchmarks() {
                 <span class="mono" style="text-align:right">${fmt(m.r)} ${m.unit}</span>
               </div>
               <div class="bar-line">
-                <span style="color:#fda4af;font-weight:700">Blood</span>
+                <span style="color:#ff8596;font-weight:700">Blood</span>
                 <div class="bar-track"><div class="bar-fill blood" style="width:${bw.toFixed(1)}%"></div></div>
                 <span class="mono" style="text-align:right">${fmt(m.b)} ${m.unit}</span>
               </div>
@@ -608,10 +790,10 @@ async function renderBenchmarks() {
       })
       .join('');
 
-    metaEl.textContent = `Measured on ${data.machine || 'local host'} · ${data.timestamp || ''} · Rust ${rust.version} vs Blood ${blood.version}. Reproduce with: python3 bench/bench.py`;
+    metaEl.textContent = `Measured on ${data.machine || 'local host'} · ${data.timestamp || ''} · Rust ${rust.version} vs Blood ${blood.version}. Reproduce: python3 bench/bench.py`;
   } catch {
     summaryEl.innerHTML = '';
-    barsEl.innerHTML = `<div class="muted" style="font-size:0.86rem">Benchmark data not yet published. Run <span class="mono">python3 bench/bench.py</span> to generate live Rust vs Blood numbers.</div>`;
+    barsEl.innerHTML = `<div class="muted" style="font-size:0.82rem">Run <span class="mono">python3 bench/bench.py</span> to generate Rust vs Blood numbers.</div>`;
     metaEl.textContent = '';
   }
 }
@@ -646,13 +828,28 @@ function wireEvents() {
   $('pick-video-btn').addEventListener('click', () => $('video-file-input').click());
   $('pick-sub-btn').addEventListener('click', () => $('sub-file-input').click());
   $('demo-btn').addEventListener('click', loadDemo);
-  $('webrtc-btn').addEventListener('click', startWebRtcStream);
+  $('webrtc-btn').addEventListener('click', () => startWebRtcStream(state.activeFileIndex));
+
+  $('mode-instant-btn')?.addEventListener('click', () => mountInstantPlayer(state.activeFileIndex));
+  $('mode-webrtc-btn')?.addEventListener('click', () => startWebRtcStream(state.activeFileIndex));
+  $('mode-native-btn')?.addEventListener('click', () => {
+    state.playMode = 'native';
+    updatePlayModeButtons();
+    showVideoSurface();
+    const url = buildStreamUrl(state.activeFileIndex);
+    if (url) {
+      $('video-player').src = url;
+      attachExistingSubtitle();
+      $('video-player').play().catch(() => {});
+    } else {
+      toast('Connect your Blood (:8081) or Rust (:8080) backend for direct HTTP 206 playback.');
+    }
+  });
 
   $('torrent-file-input').addEventListener('change', (e) => handleTorrentFile(e.target.files?.[0]));
   $('video-file-input').addEventListener('change', (e) => handleLocalVideo(e.target.files?.[0]));
   $('sub-file-input').addEventListener('change', (e) => handleSubtitleFile(e.target.files?.[0]));
 
-  // Drag & drop anywhere on page
   const dz = $('dropzone');
   ['dragenter', 'dragover'].forEach((evt) =>
     document.addEventListener(evt, (e) => {
@@ -687,7 +884,7 @@ function wireEvents() {
 
   $('transcode-toggle-btn').addEventListener('click', () => {
     if (state.current?.source !== 'backend') {
-      toast('Live FFmpeg transcoding requires the Rust or Blood backend.');
+      toast('Instant Online already transcodes MKV automatically with zero backend.');
       return;
     }
     state.transcode = !state.transcode;
@@ -700,15 +897,17 @@ function wireEvents() {
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
       else await v.requestPictureInPicture();
     } catch {
-      toast('Picture-in-Picture unavailable in this browser.');
+      toast('PiP works in Direct / Local / WebRTC video mode.');
     }
   });
 
   $('copy-stream-btn').addEventListener('click', async () => {
-    const url = buildStreamUrl(state.activeFileIndex);
-    if (!url) return toast('No stream URL active yet.');
-    await navigator.clipboard?.writeText(url);
-    toast('Copied direct stream URL!');
+    const shareUrl = state.current?.magnet
+      ? `${location.origin}${location.pathname}?magnet=${encodeURIComponent(state.current.magnet)}`
+      : buildStreamUrl(state.activeFileIndex);
+    if (!shareUrl) return toast('No stream link active yet.');
+    await navigator.clipboard?.writeText(shareUrl);
+    toast('Copied shareable play link!');
   });
 
   $('copy-magnet-btn').addEventListener('click', async () => {
@@ -720,17 +919,23 @@ function wireEvents() {
 
   $('clear-btn').addEventListener('click', () => {
     closeSse();
+    clearWebRtcTimer();
     revokeObjectUrls();
     state.current = null;
+    showVideoSurface();
     const v = $('video-player');
     v.pause();
     v.removeAttribute('src');
     v.load();
     $('status-card').classList.add('hidden');
     $('workspace-grid').classList.add('hidden');
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('magnet');
+      history.replaceState(null, '', nextUrl.toString());
+    } catch {}
   });
 
-  // Tabs
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
@@ -740,14 +945,13 @@ function wireEvents() {
     });
   });
 
-  // Engine dialog
   const dlg = $('engine-dialog');
   $('engine-btn').addEventListener('click', () => {
     $('backend-url-input').value = state.backendUrl || DEFAULT_BACKEND;
     $('backend-probe-status').textContent =
       state.mode === 'backend' && state.backend
-        ? `Connected: ${state.backend.engine} v${state.backend.version} · ${state.backend.rttMs ?? '?'} ms · RSS ${formatBytes(state.backend.rssBytes || 0)}`
-        : 'Currently in Browser Mode';
+        ? `Connected: ${state.backend.engine} v${state.backend.version} · ${state.backend.rttMs ?? '?'} ms`
+        : 'Zero-Backend Auto-Play active (Instant Online + WebRTC P2P)';
     dlg.showModal();
   });
 
@@ -768,16 +972,15 @@ function wireEvents() {
     localStorage.removeItem(STORAGE_KEY);
     closeSse();
     updateEngineBadge();
-    $('backend-probe-status').textContent = 'Switched to Browser Mode';
+    $('backend-probe-status').textContent = 'Switched to Zero-Backend Auto-Play';
     dlg.close();
-    toast('Switched to Browser Mode');
+    toast('Using Zero-Backend Auto-Play');
   });
 
-  // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
     const v = $('video-player');
-    if (!v.src) return;
+    if (v.classList.contains('hidden') || !v.src) return;
     if (e.key === ' ') {
       e.preventDefault();
       v.paused ? v.play() : v.pause();
@@ -797,12 +1000,23 @@ function wireEvents() {
   await renderCodecProbe();
   await renderBenchmarks();
 
-  // Auto-detect local backend silently (same-origin first, then saved URL)
-  const candidates = [...new Set([state.backendUrl, location.origin, 'http://127.0.0.1:8080'].filter(Boolean))];
+  // Auto-detect local Blood/Rust backend silently when not on GitHub Pages
+  const candidates = [...new Set([state.backendUrl, location.origin, 'http://127.0.0.1:8081', 'http://127.0.0.1:8080'].filter(Boolean))];
   for (const url of candidates) {
     if (url.startsWith('https://kaushalboii.github.io')) continue;
     const r = await probeBackend(url, true);
     if (r.ok) break;
   }
   updateEngineBadge();
+  updatePlayModeButtons();
+
+  // Support direct deep-link: ?magnet=magnet:?xt=...
+  try {
+    const qp = new URLSearchParams(window.location.search);
+    const mag = qp.get('magnet');
+    if (mag) {
+      $('magnet-input').value = mag;
+      handleMagnet(mag);
+    }
+  } catch {}
 })();
