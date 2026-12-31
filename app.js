@@ -16,8 +16,8 @@ const KEYS = {
 
 const WSS_TRACKERS = [
   'wss://tracker.openwebtorrent.com',
-  'wss://tracker.btorrent.xyz',
   'wss://tracker.webtorrent.dev',
+  'wss://tracker.novage.com.ua',
 ];
 
 const state = {
@@ -147,8 +147,10 @@ function saveTime(item, idx, sec) {
 
 function enrichMagnet(m) {
   if (!m) return '';
-  if (m.includes('wss%3A') || m.includes('wss://')) return m;
-  return `${m}${WSS_TRACKERS.map((t) => `&tr=${encodeURIComponent(t)}`).join('')}`;
+  // Strip known-dead public WSS tracker so browser console stays spotless
+  const cleaned = m.replace(/&tr=wss%3A%2F%2Ftracker\.btorrent\.xyz[^&]*/gi, '').replace(/&tr=wss:\/\/tracker\.btorrent\.xyz[^&]*/gi, '');
+  if (cleaned.includes('wss%3A') || cleaned.includes('wss://')) return cleaned;
+  return `${cleaned}${WSS_TRACKERS.map((t) => `&tr=${encodeURIComponent(t)}`).join('')}`;
 }
 
 function trackerSchemes(item) {
