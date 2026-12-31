@@ -1,0 +1,38 @@
+# Captured reference data (may contain session tokens / cookies — never commit!)
+*.har
+*.har.*
+
+# Rust build artifacts
+backend-rust/target/
+target/
+Cargo.lock
+
+# Blood build & cache artifacts
+.blood/
+backend-blood/target/
+backend-blood/*.bin
+backend-blood/pexvo-blood
+*.k2
+
+# Runtime cache & media files
+tmp/
+cache/
+data/
+*.mkv
+*.mp4
+*.avi
+*.mov
+*.webm
+*.srt
+*.vtt
+*.torrent
+!web/sample.*
+
+# Node / Python / OS
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+.env
+.env.*
