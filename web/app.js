@@ -36,6 +36,9 @@ const state = {
   wtClient: null,
   wtTimer: null,
   embedSdkLoaded: false,
+  graceTimer: null,
+  startedAtMs: 0,
+  startupState: 'idle', // idle | warming | playing | buffering | stall
 };
 
 const $ = (id) => document.getElementById(id);
@@ -66,6 +69,64 @@ function clearWebRtcTimer() {
   if (state.wtTimer) {
     clearInterval(state.wtTimer);
     state.wtTimer = null;
+  }
+}
+
+function clearGraceWatchdog() {
+  if (state.graceTimer) {
+    clearTimeout(state.graceTimer);
+    state.graceTimer = null;
+  }
+}
+
+function startGraceWatchdog(label = 'stream') {
+  clearGraceWatchdog();
+  state.startedAtMs = performance.now();
+  state.startupState = 'warming';
+  // Webtor-style startup grace watchdog: warns & offers instant switch if buffering > 9s
+  state.graceTimer = setTimeout(() => {
+    if (state.startupState === 'warming' || state.startupState === 'buffering') {
+      state.startupState = 'stall';
+      setPipeline({
+        peersText: 'Slow Start',
+        peersSub: 'Finding faster peers…',
+        cachePct: Number($('pipe-cache-val').textContent.replace('%', '')) || 15,
+        cacheSub: `${label} still buffering (>9s)`,
+        youText: 'Retry / Switch',
+        youSub: 'Try WebRTC P2P or own Rust/Blood backend',
+        active: false,
+      });
+      toast('Startup taking >9s — try switching mode or wait for peer buffer.', 4000);
+    }
+  }, 9000);
+}
+
+function markPlaying(sourceLabel) {
+  clearGraceWatchdog();
+  const ms = state.startedAtMs ? Math.round(performance.now() - state.startedAtMs) : 0;
+  state.startupState = 'playing';
+  setPipeline({
+    peersText: 'Connected',
+    peersSub: sourceLabel,
+    cachePct: 100,
+    cacheSub: ms > 0 ? `First frame in ${ms} ms` : 'Zero-lag playback',
+    youText: 'Playing',
+    youSub: 'Unlimited · Smooth stream',
+    active: true,
+  });
+}
+
+function prewarmInstantSdk() {
+  // Warm TLS + script cache during browser idle time so dropping a .torrent starts instantly
+  const run = () => {
+    if (state.mode !== 'backend') {
+      ensureEmbedSdk().catch(() => {});
+    }
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 1500 });
+  } else {
+    setTimeout(run, 800);
   }
 }
 
@@ -172,7 +233,15 @@ async function mountInstantPlayer(fileIndex = 0) {
     on: (e) => {
       if (e?.name === 'PLAYER_STATUS') {
         const txt = String(e.data || '');
-        if (txt) $('pipe-swarm-sub').textContent = txt;
+        if (/play/i.test(txt)) {
+          markPlaying('Instant Online bridge');
+        } else if (txt) {
+          $('pipe-swarm-sub').textContent = txt;
+        }
+      } else if (e?.name === 'TORRENT_FETCHED') {
+        $('pipe-swarm-val').textContent = 'Fetched';
+        $('pipe-cache-val').textContent = '45%';
+        $('cache-progress-bar').style.width = '45%';
       }
     },
   };
@@ -180,20 +249,22 @@ async function mountInstantPlayer(fileIndex = 0) {
 
   window.webtor = window.webtor || [];
   window.webtor.push(cfg);
+  startGraceWatchdog(selectedFile?.name || 'torrent');
 
   setPipeline({
-    peersText: 'Auto Bridge',
-    peersSub: 'TCP/UDP + MKV ready',
-    cachePct: 100,
-    cacheSub: 'Zero backend on your side',
-    youText: 'Playing',
-    youSub: selectedFile?.name || 'Press play if autoplay blocked',
+    peersText: 'Connecting',
+    peersSub: 'Joining TCP/UDP swarm…',
+    cachePct: 12,
+    cacheSub: 'Zero backend · SDK pre-warmed',
+    youText: 'Starting…',
+    youSub: selectedFile?.name || 'Press play if browser blocks autoplay',
     active: true,
   });
 
   try {
     await ensureEmbedSdk();
   } catch (err) {
+    clearGraceWatchdog();
     toast(`${err.message} — try WebRTC P2P mode or run the Blood/Rust backend.`);
   }
 }
@@ -439,6 +510,7 @@ function playFile(idx) {
     mountInstantPlayer(idx);
     return;
   }
+  startGraceWatchdog(f.name);
   video.src = url;
   attachExistingSubtitle();
   video.play().catch(() => {});
@@ -920,6 +992,7 @@ function wireEvents() {
   $('clear-btn').addEventListener('click', () => {
     closeSse();
     clearWebRtcTimer();
+    clearGraceWatchdog();
     revokeObjectUrls();
     state.current = null;
     showVideoSurface();
@@ -977,6 +1050,22 @@ function wireEvents() {
     toast('Using Zero-Backend Auto-Play');
   });
 
+  const vEl = $('video-player');
+  vEl.addEventListener('playing', () => markPlaying(state.mode === 'backend' ? `${state.backend?.engine} HTTP 206` : 'Direct stream'));
+  vEl.addEventListener('waiting', () => {
+    if (state.startupState === 'playing') {
+      state.startupState = 'buffering';
+      $('pipe-you-val').textContent = 'Buffering…';
+    }
+  });
+  vEl.addEventListener('error', () => {
+    clearGraceWatchdog();
+    if (state.current?.magnet && state.playMode !== 'instant') {
+      toast('Direct codec unsupported — auto-switching to Instant Online!', 3000);
+      mountInstantPlayer(state.activeFileIndex);
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
     const v = $('video-player');
@@ -1009,6 +1098,7 @@ function wireEvents() {
   }
   updateEngineBadge();
   updatePlayModeButtons();
+  prewarmInstantSdk();
 
   // Support direct deep-link: ?magnet=magnet:?xt=...
   try {
