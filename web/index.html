@@ -112,15 +112,30 @@
 
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="about" type="button">About</button>
+        <button class="tab" data-tab="bridge" type="button">Bridge</button>
         <button class="tab" data-tab="codecs" type="button">Codecs</button>
         <button class="tab" data-tab="keys" type="button">Shortcuts</button>
       </div>
 
       <div id="tab-about" style="display:flex;flex-direction:column;gap:10px;font-size:0.83rem;color:var(--ink-2)">
         <div>Core engine: <strong id="wasm-status" style="color:var(--ink)">Loading WebAssembly…</strong></div>
-        <div>Hosted entirely on GitHub Pages — no backend server, no accounts, no ads, no trackers.</div>
-        <div>Supports instant local video playback, auto-resume, recent history, drag-and-drop <span class="mono">.srt/.vtt</span> subtitles, <span class="mono">.torrent</span> parsing via Rust WASM, and WebRTC P2P streams.</div>
-        <div style="font-size:0.78rem;color:var(--ink-3)">Note: Browsers cannot connect directly to UDP-only BitTorrent trackers. For UDP torrents, click <em>Copy VLC cmd</em>.</div>
+        <div>Hosted entirely on GitHub Pages — no accounts, no ads, no tracking.</div>
+        <div>Supports local video playback, auto-resume, recent history, <span class="mono">.srt/.vtt</span> subtitles, Rust WASM <span class="mono">.torrent</span> validation, WebRTC P2P, and optional <span class="mono">rqbit</span> HTTPS Bridge for UDP/TCP torrents inside the browser.</div>
+      </div>
+
+      <div id="tab-bridge" class="hidden" style="display:flex;flex-direction:column;gap:11px;font-size:0.82rem;color:var(--ink-2)">
+        <div class="field">
+          <label for="bridge-url-input">Your free rqbit HTTPS Bridge URL (optional)</label>
+          <input id="bridge-url-input" type="url" placeholder="https://your-bridge.trycloudflare.com" />
+        </div>
+        <div id="bridge-status" class="mono muted" style="font-size:0.75rem">No bridge set — browser-only mode active.</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button id="clear-bridge-btn" class="chip-btn" type="button">Clear</button>
+          <button id="save-bridge-btn" class="chip-btn primary" type="button">Save &amp; test</button>
+        </div>
+        <div style="font-size:0.76rem;color:var(--ink-3)">
+          Add your ₹0 Oracle Free ARM or Cloudflare Tunnel <span class="mono">rqbit</span> URL here to stream every UDP/TCP torrent straight inside this page. See the <a href="https://github.com/kaushalboii/Pexvo/tree/engine" target="_blank" rel="noreferrer" style="color:var(--ink);text-decoration:underline">engine branch</a> for 1-command setup.
+        </div>
       </div>
 
       <div id="tab-codecs" class="hidden">

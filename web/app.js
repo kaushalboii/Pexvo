@@ -12,6 +12,7 @@ import { probeBrowserCodecs } from './probe.js';
 const KEYS = {
   recents: 'pexvo.recents.v1',
   resume: 'pexvo.resume.v1',
+  bridge: 'pexvo.bridgeUrl.v1',
 };
 
 const WSS_TRACKERS = [
@@ -22,6 +23,8 @@ const WSS_TRACKERS = [
 
 const state = {
   wasm: null,
+  bridgeUrl: (localStorage.getItem(KEYS.bridge) || '').replace(/\/+$/, ''),
+  bridgeTimer: null,
   current: null,
   activeIdx: 0,
   fastestIdx: -1,
@@ -188,11 +191,110 @@ function clearTimers() {
   clearInterval(state.resumeTimer);
   clearInterval(state.wtTimer);
   clearInterval(state.wtSearchTimer);
+  clearInterval(state.bridgeTimer);
   clearTimeout(state.wtTimeout);
   state.resumeTimer = null;
   state.wtTimer = null;
   state.wtSearchTimer = null;
+  state.bridgeTimer = null;
   state.wtTimeout = null;
+}
+
+function updateBridgeIndicator() {
+  if (state.bridgeUrl) {
+    $('wasm-dot').classList.add('live');
+    $('wasm-label').textContent = 'Bridge';
+    $('bridge-status').textContent = `Active: ${state.bridgeUrl}`;
+  } else if (state.wasm) {
+    $('wasm-dot').classList.add('live');
+    $('wasm-label').textContent = 'WASM';
+    $('bridge-status').textContent = 'No bridge set — browser-only mode active.';
+  }
+}
+
+async function testBridge(url) {
+  const clean = url.replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${clean}/torrents`, { method: 'GET' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.bridgeUrl = clean;
+    localStorage.setItem(KEYS.bridge, clean);
+    updateBridgeIndicator();
+    $('bridge-status').textContent = `Connected: ${clean}`;
+    toast('Bridge connected');
+    return true;
+  } catch (err) {
+    $('bridge-status').textContent = `Unreachable (${err.message || 'CORS / offline'})`;
+    return false;
+  }
+}
+
+async function playViaBridge(item, idx = null) {
+  const clean = state.bridgeUrl;
+  if (!clean) return false;
+  clearTimers();
+  showPlayerView();
+  showOverlay('Adding to bridge…', 'Connecting to TCP/UDP/DHT swarm via your rqbit bridge…', true);
+
+  try {
+    const res = await fetch(`${clean}/torrents?overwrite=true`, {
+      method: 'POST',
+      body: item.rawBytes ? item.rawBytes : item.magnet,
+    });
+    if (!res.ok) throw new Error(`Bridge HTTP ${res.status}`);
+    const data = await res.json();
+    const tid = data.id;
+    const rawFiles = data.details?.files || [];
+    const files = rawFiles.map((f, i) => ({
+      index: i,
+      name: f.name || (f.components || []).slice(-1)[0] || `file-${i}`,
+      path: (f.components || []).join('/') || f.name || `file-${i}`,
+      length: f.length || 0,
+      directUrl: `${clean}/torrents/${tid}/stream/${i}`,
+    }));
+
+    const enriched = {
+      ...item,
+      id: `bridge-${tid}`,
+      bridgeId: tid,
+      name: data.details?.name || item.name,
+      files: files.length ? files : item.files,
+      totalSize: files.reduce((a, b) => a + b.length, 0) || item.totalSize,
+      source: 'bridge',
+    };
+    state.current = enriched;
+    state.fastestIdx = fastestVideoIdx(enriched.files);
+    state.activeIdx = idx !== null ? idx : (state.fastestIdx >= 0 ? state.fastestIdx : 0);
+    state.episodesOpen = enriched.files.length > 1;
+    renderEpisodes();
+    saveRecent(enriched);
+
+    const f = enriched.files[state.activeIdx];
+    if (!f) {
+      showOverlay('No playable video found', 'This torrent has no supported video files.');
+      return true;
+    }
+    $('now-playing').textContent = f.name;
+    hideOverlay();
+    playDirect(enriched, state.activeIdx);
+
+    state.bridgeTimer = setInterval(async () => {
+      try {
+        const sr = await fetch(`${clean}/torrents/${tid}/stats/v1`);
+        if (!sr.ok) return;
+        const st = await sr.json();
+        const total = st.total_bytes || enriched.totalSize || 1;
+        const pct = Math.min(100, Math.round(((st.progress_bytes || 0) / total) * 100));
+        const speed = (st.live?.download_speed?.mbps || 0).toFixed(1);
+        const peers = st.live?.snapshot?.peer_stats?.live || 0;
+        $('now-meta').textContent = `${peers} peers · ${speed} MB/s · ${pct}%`;
+      } catch {}
+    }, 1500);
+    return true;
+  } catch (err) {
+    showOverlay('Bridge error', `${err.message}. Check your bridge URL in Info → Bridge.`);
+    return true;
+  }
 }
 
 function showOverlay(title, detail, searching = false) {
@@ -449,15 +551,17 @@ function openItem(item, idx = null) {
   renderEpisodes();
   saveRecent(item);
 
-  if (item.source === 'local') {
+  if (item.source === 'local' || item.source === 'bridge') {
     playDirect(item, state.activeIdx);
+  } else if (state.bridgeUrl) {
+    playViaBridge(item, state.activeIdx);
   } else {
     const s = trackerSchemes(item);
     $('copy-cli-btn').classList.remove('hidden');
     if (s.udp > 0 && s.wss === 0) {
       showOverlay(
         'UDP torrent detected',
-        `${s.udp} UDP tracker(s), 0 WebRTC trackers. Browsers cannot open UDP sockets directly. Click Copy VLC cmd to stream immediately, or click Try WebRTC.`
+        `${s.udp} UDP tracker(s), 0 WebRTC trackers. Add a free rqbit Bridge URL in Info → Bridge to play inside this site, or click Copy VLC cmd.`
       );
     } else {
       startWebRtc(item, state.activeIdx);
@@ -615,7 +719,7 @@ function wire() {
     const f = state.current.files[idx];
     $('now-playing').textContent = f?.name || state.current.name;
     renderEpisodes();
-    if (state.current.source === 'local') playDirect(state.current, idx);
+    if (state.current.source === 'local' || state.current.source === 'bridge') playDirect(state.current, idx);
     else startWebRtc(state.current, idx);
   });
 
@@ -659,13 +763,28 @@ function wire() {
   });
 
   const dlg = $('settings-dialog');
-  $('settings-btn').addEventListener('click', () => dlg.showModal());
+  $('settings-btn').addEventListener('click', () => {
+    $('bridge-url-input').value = state.bridgeUrl || '';
+    dlg.showModal();
+  });
+  $('save-bridge-btn').addEventListener('click', () => {
+    const u = $('bridge-url-input').value.trim();
+    if (!u) return toast('Enter your https:// rqbit bridge URL');
+    testBridge(u);
+  });
+  $('clear-bridge-btn').addEventListener('click', () => {
+    state.bridgeUrl = '';
+    localStorage.removeItem(KEYS.bridge);
+    $('bridge-url-input').value = '';
+    updateBridgeIndicator();
+    toast('Bridge cleared');
+  });
   dlg.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       dlg.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
       tab.classList.add('active');
       const k = tab.dataset.tab;
-      ['about', 'codecs', 'keys'].forEach((n) => $(`tab-${n}`).classList.toggle('hidden', n !== k));
+      ['about', 'bridge', 'codecs', 'keys'].forEach((n) => $(`tab-${n}`).classList.toggle('hidden', n !== k));
     });
   });
 
@@ -693,6 +812,7 @@ function wire() {
   renderRecents();
   loadCodecs();
   await loadWasmCore();
+  updateBridgeIndicator();
 
   try {
     const mag = new URLSearchParams(location.search).get('magnet');
