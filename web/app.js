@@ -292,12 +292,20 @@ async function mountEmbed(item, idx) {
   const wrap = $('embed-wrap');
   wrap.classList.remove('hidden');
   const id = `px-${Date.now()}`;
-  wrap.innerHTML = `<div id="${id}" class="webtor" style="width:100%;height:100%"></div>`;
+  // IMPORTANT: Do NOT add class="webtor" here — embed-sdk's makeEmbeds() scans .webtor
+  // elements without attributes and throws "Uncaught magnet or torrentUrl required".
+  wrap.innerHTML = `<div id="${id}" style="width:100%;height:100%"></div>`;
+
+  const magnet = (item.magnet || '').trim();
+  if (!magnet) {
+    toast('Missing magnet URI for this torrent.');
+    return;
+  }
 
   const openBtn = $('open-tab-btn');
   openBtn.href = item.infoHash
     ? `https://webtor.io/${encodeURIComponent(item.infoHash)}`
-    : `https://webtor.io/#/show?magnet=${encodeURIComponent(item.magnet)}`;
+    : `https://webtor.io/#/show?magnet=${encodeURIComponent(magnet)}`;
   openBtn.classList.remove('hidden');
   $('copy-cli-btn').classList.remove('hidden');
   $('webrtc-btn').classList.remove('hidden');
@@ -306,12 +314,21 @@ async function mountEmbed(item, idx) {
   const cfg = {
     id,
     baseUrl: 'https://webtor.io',
-    magnet: item.magnet,
+    magnet,
     width: '100%',
     height: '100%',
-    title: item.files?.[idx]?.name || item.name,
+    title: item.files?.[idx]?.name || item.name || 'Pexvo',
     lang: 'en',
     controls: true,
+    features: {
+      settings: true,
+      subtitles: true,
+      fullscreen: true,
+      pip: true,
+      title: true,
+      download: false,
+      browse: true,
+    },
   };
   window.webtor = window.webtor || [];
   if (typeof window.webtor.push === 'function') window.webtor.push(cfg);
@@ -732,10 +749,15 @@ function wire() {
   loadBenchmarks();
   loadCodecs();
 
-  const tries = [...new Set([state.backendUrl, location.origin, 'http://127.0.0.1:8080', 'http://127.0.0.1:8081'].filter(Boolean))];
-  for (const u of tries) {
-    if (u.startsWith('https://kaushalboii.github.io')) continue;
-    if (await probeBackend(u, true)) break;
+  // Only auto-probe a backend when:
+  //   1) user explicitly saved a backend URL in Settings, OR
+  //   2) app is served from localhost / 127.0.0.1 (same-origin local engine).
+  // This prevents ERR_CONNECTION_REFUSED console noise on GitHub Pages.
+  const isLocalHost = ['localhost', '127.0.0.1', '0.0.0.0'].includes(location.hostname);
+  if (state.backendUrl) {
+    await probeBackend(state.backendUrl, true);
+  } else if (isLocalHost && location.protocol === 'http:') {
+    await probeBackend(location.origin, true);
   }
   updateEngineIndicator();
 
