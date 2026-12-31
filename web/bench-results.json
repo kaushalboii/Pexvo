@@ -1,0 +1,36 @@
+{
+  "machine": "Darwin 26.5.1 (arm64)",
+  "timestamp": "2026-12-31 03:35 UTC",
+  "engines": {
+    "rust": {
+      "version": "1.100.1",
+      "binary_kb": 444.1,
+      "rss_mb": 5.66,
+      "rss_after_mb": 5.84,
+      "range_mb_s": 5609.9,
+      "health_rps": 10450.9,
+      "health_p50_ms": 0.083,
+      "health_p95_ms": 0.176,
+      "health_p99_ms": 0.301,
+      "sha1_mb_s": 203.7,
+      "sha1_digest": "3db858cba7f803326d8bb9a09ea0b5bb281d54f9",
+      "bencode_ops_s": 14603017.0,
+      "info_hash": "be2c3dbcc570bc2c68af779c22912be7c8867ba5"
+    },
+    "blood": {
+      "version": "0.0.28",
+      "binary_kb": 573.6,
+      "rss_mb": 6.02,
+      "rss_after_mb": 17.44,
+      "range_mb_s": 4585.3,
+      "health_rps": 14080.3,
+      "health_p50_ms": 0.068,
+      "health_p95_ms": 0.085,
+      "health_p99_ms": 0.116,
+      "sha1_mb_s": 2165.3,
+      "sha1_digest": "3db858cba7f803326d8bb9a09ea0b5bb281d54f9",
+      "bencode_ops_s": 15836441.2,
+      "info_hash": "be2c3dbcc570bc2c68af779c22912be7c8867ba5"
+    }
+  }
+}
