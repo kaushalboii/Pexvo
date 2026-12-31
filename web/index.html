@@ -3,246 +3,157 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pexvo — Torrent &amp; Media Player</title>
-  <meta name="description" content="A clean, ad-free torrent and media player with instant browser playback, diagnostics, and Rust vs Blood engine benchmarks." />
-  <meta name="theme-color" content="#0c0c0e" />
+  <title>Pexvo</title>
+  <meta name="description" content="A quiet, ad-free torrent and media player." />
+  <meta name="theme-color" content="#0b0b0d" />
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
   <link rel="dns-prefetch" href="https://webtor.io" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="preconnect" href="https://webtor.io" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Instrument+Serif&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Instrument+Serif&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="navbar">
-    <div class="navbar-inner">
-      <a class="brand" href="./">
-        <img src="icon.svg" alt="Pexvo" />
-        <span>Pexvo<b>.</b></span>
-        <span class="brand-chip">player</span>
-      </a>
-
-      <form id="omni-form" class="omni" autocomplete="off">
-        <input id="magnet-input" type="text" placeholder="Paste magnet link or drop a .torrent file" aria-label="Magnet URI or infoHash" />
-        <button class="btn btn-primary btn-sm" type="submit">Play</button>
-      </form>
-
-      <div class="nav-actions">
-        <button id="pick-torrent-btn" class="btn btn-sm" type="button">Open .torrent</button>
-        <button id="pick-video-btn" class="btn btn-sm" type="button">Local file</button>
-        <button id="pick-sub-btn" class="btn btn-sm btn-ghost" type="button">Subtitles</button>
-        <button id="engine-btn" class="engine-btn" type="button" title="Configure streaming backend">
-          <span id="engine-dot" class="dot"></span>
-          <span id="engine-label">Online</span>
-        </button>
-      </div>
-
-      <input id="torrent-file-input" type="file" accept=".torrent,application/x-bittorrent" hidden />
-      <input id="video-file-input" type="file" accept="video/*,audio/*,.mkv,.avi,.mov,.ts,.webm" hidden />
-      <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
+  <header class="top">
+    <a class="brand" href="./" id="home-link">
+      <img src="icon.svg" alt="" />
+      <span>Pexvo<b>.</b></span>
+    </a>
+    <div class="top-right">
+      <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings">
+        <span id="engine-dot" class="dot"></span>
+        <span id="engine-label">Settings</span>
+      </button>
     </div>
   </header>
 
-  <main class="studio">
-    <section class="theater" aria-label="Media player">
-      <div class="stage-card">
-        <div class="stage-top">
-          <div class="mode-pills" role="group" aria-label="Playback source">
-            <button id="mode-instant-btn" class="mode-pill active" type="button">Online bridge</button>
-            <button id="mode-webrtc-btn" class="mode-pill" type="button">WebRTC</button>
-            <button id="mode-native-btn" class="mode-pill" type="button">Direct / server</button>
-          </div>
-          <span id="playback-source-note" class="subtle" style="font-size:0.76rem">Ready</span>
-        </div>
+  <!-- Minimal Home (only what is needed!) -->
+  <main id="home-view" class="home">
+    <h1 class="headline">Watch any torrent.</h1>
+    <p class="subline">No ads, no sign-in. Resume automatically where you left off.</p>
 
-        <div id="stage-viewport" class="stage-viewport">
-          <div id="dropzone" class="stage-empty">
-            <button id="hero-play-btn" class="play-orb" type="button" aria-label="Play demo video">▶</button>
-            <h1>Drop a torrent file to watch.</h1>
-            <p>
-              Paste a magnet link above or drop a <span class="mono">.torrent</span>, video, or subtitle file here.
-            </p>
-            <div class="stage-cta">
-              <button id="empty-torrent-btn" class="btn btn-primary" type="button">Choose .torrent</button>
-              <button id="empty-video-btn" class="btn" type="button">Local video</button>
-              <button id="demo-btn" class="btn btn-ghost" type="button">Try sample</button>
-            </div>
-          </div>
+    <form id="omni-form" class="omnibox" autocomplete="off">
+      <input id="magnet-input" type="text" placeholder="Paste magnet link or drop a .torrent file" aria-label="Magnet link" />
+      <button class="play-cta" type="submit">Play</button>
+    </form>
 
-          <video id="video-player" class="hidden" controls playsinline preload="metadata"></video>
-          <div id="embed-player" class="embed-player hidden"></div>
-        </div>
+    <div class="quick-links">
+      <button id="pick-torrent-btn" class="text-btn" type="button">Choose .torrent</button>
+      <span class="sep">·</span>
+      <button id="pick-video-btn" class="text-btn" type="button">Open local file</button>
+      <span class="sep">·</span>
+      <button id="demo-btn" class="text-btn" type="button">Try sample</button>
+    </div>
 
-        <div id="fallback-strip" class="fallback-strip hidden">
-          <span id="fallback-msg">If playback stays blank (adblocker or UDP tracker), open directly or copy the VLC command:</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <a id="open-webtor-btn" class="btn btn-sm btn-primary" href="https://webtor.io" target="_blank" rel="noreferrer">Open in tab</a>
-            <button id="copy-cli-btn" class="btn btn-sm" type="button">Copy VLC cmd</button>
-          </div>
-        </div>
-
-        <div class="stage-controls">
-          <div id="now-playing" class="now-playing">No file loaded</div>
-          <div class="ctrl-row">
-            <select id="speed-select" class="btn btn-sm" aria-label="Playback speed">
-              <option value="0.75">0.75×</option>
-              <option value="1" selected>1×</option>
-              <option value="1.25">1.25×</option>
-              <option value="1.5">1.5×</option>
-              <option value="2">2×</option>
-            </select>
-            <button id="transcode-toggle-btn" class="btn btn-sm" type="button">Direct</button>
-            <button id="pip-btn" class="btn btn-sm" type="button">PiP</button>
-            <button id="copy-stream-btn" class="btn btn-sm" type="button">Copy link</button>
-            <a id="download-active-btn" class="btn btn-sm btn-primary hidden" href="#" download>Download</a>
-          </div>
-        </div>
+    <section id="recents" class="recents hidden" aria-label="Recent">
+      <div class="recents-head">
+        <span>Recent</span>
+        <button id="clear-recents-btn" class="text-btn" type="button" style="font-size:0.74rem">Clear</button>
       </div>
-
-      <aside class="queue-card" aria-label="Files">
-        <div class="queue-head">
-          <h2 class="queue-title">Files <span id="file-count" class="badge">0</span></h2>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button id="toggle-all-files-btn" class="btn btn-sm btn-ghost hidden" type="button">Show all</button>
-            <span id="stream-mode-badge" class="badge">Auto</span>
-          </div>
-        </div>
-        <input id="file-search" class="file-search" type="search" placeholder="Search files" />
-        <div id="file-list" class="file-list">
-          <div class="muted" style="font-size:0.82rem;padding:10px 4px">
-            Drop a <span class="mono">.torrent</span> file to inspect episodes, tracker types, and pick the fastest file to start.
-          </div>
-        </div>
-      </aside>
+      <div id="recents-list"></div>
     </section>
 
-    <section id="status-card" class="card hidden" aria-label="Stream info">
-      <div class="card-head">
-        <div style="min-width:0;flex:1">
-          <strong id="torrent-title" style="font-size:0.96rem;font-weight:600;word-break:break-word">Loaded media</strong>
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
-            <span id="torrent-hash" class="badge mono">infoHash</span>
-            <span id="torrent-size" class="badge">0 B</span>
-            <span id="torrent-trackers" class="badge">0 trackers</span>
-            <span id="transport-badge" class="badge">Online</span>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="copy-magnet-btn" class="btn btn-sm" type="button">Copy magnet</button>
-          <button id="clear-btn" class="btn btn-sm btn-ghost" type="button">Clear</button>
-        </div>
-      </div>
+    <input id="torrent-file-input" type="file" accept=".torrent,application/x-bittorrent" hidden />
+    <input id="video-file-input" type="file" accept="video/*,audio/*,.mkv,.avi,.mov,.ts,.webm" hidden />
+    <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
+  </main>
 
-      <div class="pipeline">
-        <div class="pipe-node">
-          <div class="pipe-label">Swarm</div>
-          <div id="pipe-swarm-val" class="pipe-value">0 peers</div>
-          <div id="pipe-swarm-sub" class="pipe-sub">Waiting</div>
-        </div>
-        <div id="pipe-link-1" class="pipe-link"></div>
-        <div class="pipe-node">
-          <div class="pipe-label">Cache</div>
-          <div id="pipe-cache-val" class="pipe-value">0%</div>
-          <div id="pipe-cache-sub" class="pipe-sub">Ready</div>
-        </div>
-        <div id="pipe-link-2" class="pipe-link"></div>
-        <div class="pipe-node">
-          <div class="pipe-label">Playback</div>
-          <div id="pipe-you-val" class="pipe-value">Ready</div>
-          <div id="pipe-you-sub" class="pipe-sub">No ads</div>
-        </div>
-      </div>
-      <div class="progress"><span id="cache-progress-bar" style="width:0%"></span></div>
+  <!-- Focused Player View (replaces home when playing!) -->
+  <main id="player-view" class="theater hidden">
+    <div class="player-frame">
+      <video id="video-player" controls playsinline preload="metadata"></video>
+      <div id="embed-wrap" class="embed-wrap hidden"></div>
+    </div>
 
-      <div id="diag-box" class="diag-box hidden">
-        <div class="diag-row">
-          <strong id="diag-title" style="font-weight:600">Compatibility check</strong>
-          <div id="diag-badges" style="display:flex;gap:5px;flex-wrap:wrap"></div>
-        </div>
-        <div id="diag-text" class="muted"></div>
-        <pre id="diag-cmd" class="code hidden"></pre>
+    <div class="bar">
+      <div class="bar-title">
+        <h1 id="now-playing">Title</h1>
+        <div id="now-meta" class="bar-sub"></div>
       </div>
-    </section>
+      <div class="bar-actions">
+        <button id="episodes-toggle-btn" class="chip-btn hidden" type="button">Files</button>
+        <button id="subs-btn" class="chip-btn" type="button">Subs</button>
+        <select id="speed-select" class="chip-btn" aria-label="Playback speed">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
+        <button id="webrtc-btn" class="chip-btn hidden" type="button">WebRTC</button>
+        <a id="open-tab-btn" class="chip-btn primary hidden" href="https://webtor.io" target="_blank" rel="noreferrer">Open in tab</a>
+        <button id="copy-cli-btn" class="chip-btn hidden" type="button">VLC cmd</button>
+        <button id="share-btn" class="chip-btn" type="button">Share</button>
+        <a id="download-btn" class="chip-btn hidden" href="#" download>Download</a>
+        <button id="close-btn" class="chip-btn" type="button">Close</button>
+      </div>
+    </div>
 
-    <section class="card">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="bench" type="button">Benchmarks</button>
-        <button class="tab" data-tab="probe" type="button">Codec check</button>
-        <button class="tab" data-tab="engines" type="button">Self-host</button>
-      </div>
+    <div id="note-line" class="note-line hidden">
+      <span id="note-text"></span>
+    </div>
 
-      <div id="tab-bench">
-        <div id="bench-summary" class="grid-4" style="margin-bottom:14px"></div>
-        <div id="bench-bars"></div>
-        <p id="bench-meta" class="subtle" style="font-size:0.75rem;margin:10px 0 0"></p>
+    <section id="episodes" class="episodes hidden" aria-label="Files">
+      <div class="episodes-head">
+        <span id="episodes-count">Files</span>
+        <button id="toggle-all-btn" class="text-btn hidden" type="button" style="font-size:0.75rem">Show all</button>
       </div>
-
-      <div id="tab-probe" class="hidden">
-        <p class="muted" style="font-size:0.83rem;margin:0 0 12px">
-          Shows which video and audio formats your browser plays natively vs via remuxing.
-        </p>
-        <div id="codec-grid" class="codec-grid"></div>
-      </div>
-
-      <div id="tab-engines" class="hidden">
-        <div class="grid-2">
-          <div class="stat-box" style="gap:8px">
-            <div style="display:flex;align-items:center;justify-content:space-between">
-              <strong style="font-weight:600">Rust</strong>
-              <span class="badge rust">branch: rust</span>
-            </div>
-            <p class="muted" style="font-size:0.8rem;margin:0">
-              7.1 GB/s HTTP 206 streaming, 5.8 MB RSS, BEP 3 tracker, FFmpeg fMP4 and WebVTT.
-            </p>
-            <pre class="code">git checkout rust
-cargo run --release --manifest-path backend-rust/Cargo.toml</pre>
-          </div>
-          <div class="stat-box" style="gap:8px">
-            <div style="display:flex;align-items:center;justify-content:space-between">
-              <strong style="font-weight:600">Blood 0.0.28</strong>
-              <span class="badge blood">branch: blood</span>
-            </div>
-            <p class="muted" style="font-size:0.8rem;margin:0">
-              Single-thread kqueue, sendfile + pread, 2.3 GB/s SHA-1, 0 lint findings, 2.0s build.
-            </p>
-            <pre class="code">git checkout blood
-cd backend-blood &amp;&amp; blood run --release</pre>
-          </div>
-        </div>
-      </div>
+      <div id="episodes-list"></div>
     </section>
   </main>
 
-  <footer class="footer">
-    <div>Pexvo — free, ad-free, open-source media player.</div>
-    <div style="display:flex;gap:16px">
-      <a href="https://github.com/kaushalboii/Pexvo" target="_blank" rel="noreferrer">GitHub</a>
-      <a href="https://github.com/kaushalboii/Pexvo/tree/rust" target="_blank" rel="noreferrer">Rust</a>
-      <a href="https://github.com/kaushalboii/Pexvo/tree/blood" target="_blank" rel="noreferrer">Blood</a>
-    </div>
-  </footer>
+  <!-- Quiet Settings Sheet (Engine, Benchmarks, Codecs, Shortcuts tucked away here) -->
+  <dialog id="settings-dialog">
+    <form method="dialog" class="sheet">
+      <div class="sheet-head">
+        <h2>Settings</h2>
+        <button class="chip-btn" value="cancel" type="submit">Done</button>
+      </div>
 
-  <dialog id="engine-dialog">
-    <form method="dialog" class="dialog-body">
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <h3 style="margin:0;font-size:1rem;font-weight:600">Backend connection</h3>
-        <button class="btn btn-sm btn-ghost" value="cancel" type="submit">Close</button>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="engine" type="button">Engine</button>
+        <button class="tab" data-tab="bench" type="button">Benchmarks</button>
+        <button class="tab" data-tab="codecs" type="button">Codecs</button>
+        <button class="tab" data-tab="keys" type="button">Shortcuts</button>
       </div>
-      <p class="muted" style="font-size:0.82rem;margin:0">
-        Connect to a local or self-hosted Rust (:8080) or Blood (:8081) server, or stay in browser mode.
-      </p>
-      <div class="field">
-        <label for="backend-url-input">Server URL</label>
-        <input id="backend-url-input" type="url" placeholder="http://127.0.0.1:8080" />
+
+      <div id="tab-engine" style="display:flex;flex-direction:column;gap:12px">
+        <div class="field">
+          <label for="backend-url-input">Self-hosted backend URL (Rust :8080 or Blood :8081)</label>
+          <input id="backend-url-input" type="url" placeholder="http://127.0.0.1:8080" />
+        </div>
+        <div id="backend-status" class="mono muted" style="font-size:0.76rem">Browser mode — no backend connected.</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button id="use-browser-btn" class="chip-btn" type="button">Browser mode</button>
+          <button id="connect-btn" class="chip-btn primary" type="button">Connect</button>
+        </div>
+        <pre class="code">Rust:  git checkout rust &amp;&amp; cargo run --release --manifest-path backend-rust/Cargo.toml
+Blood: git checkout blood &amp;&amp; cd backend-blood &amp;&amp; blood run --release</pre>
       </div>
-      <div id="backend-probe-status" class="muted mono" style="font-size:0.76rem">Not connected</div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
-        <button id="use-browser-btn" class="btn btn-sm" type="button">Browser mode</button>
-        <button id="connect-backend-btn" class="btn btn-sm btn-primary" type="button">Connect</button>
+
+      <div id="tab-bench" class="hidden">
+        <div id="bench-list"></div>
+      </div>
+
+      <div id="tab-codecs" class="hidden">
+        <div id="codec-list" class="codec-list"></div>
+      </div>
+
+      <div id="tab-keys" class="hidden">
+        <div class="shortcuts">
+          <div><kbd>Space</kbd> Play / Pause</div>
+          <div><kbd>F</kbd> Fullscreen</div>
+          <div><kbd>←</kbd> / <kbd>→</kbd> Seek ±10s</div>
+          <div><kbd>M</kbd> Mute</div>
+          <div><kbd>↑</kbd> / <kbd>↓</kbd> Volume</div>
+          <div><kbd>[</kbd> / <kbd>]</kbd> Speed ±0.25×</div>
+          <div><kbd>P</kbd> Picture-in-Picture</div>
+          <div><kbd>S</kbd> Attach subtitles</div>
+        </div>
       </div>
     </form>
   </dialog>
