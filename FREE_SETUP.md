@@ -1,46 +1,60 @@
-# Pexvo ₹0 Lifetime-Free Bridge Setup
+# Pexvo ₹0 Zero-Manual Bridge Setup
 
-Stream **every** `.torrent` / `magnet:?` (including UDP, DHT, uTP) **directly inside https://kaushalboii.github.io/Pexvo/** for **₹0/month forever**.
-
----
-
-## Option A — 24/7 Cloud (Oracle Cloud Always Free ARM — ₹0 Forever)
-
-1. Create a free account at https://www.oracle.com/cloud/free/
-2. Create an **Ubuntu ARM VM** (`VM.Standard.A1.Flex`, up to 4 OCPUs / 24 GB RAM — Always Free).
-3. Open ports `80`, `443` (TCP) and `4240` (TCP+UDP) in the Oracle VCN Security List.
-4. Grab a free HTTPS domain at https://www.duckdns.org/ pointing to your VM's public IP (e.g. `my-pexvo.duckdns.org`).
-5. SSH into the VM and run:
-   ```bash
-   curl -fsSL https://get.docker.com | sh
-   git clone -b engine https://github.com/kaushalboii/Pexvo.git pexvo-engine
-   cd pexvo-engine
-   echo "DOMAIN=my-pexvo.duckdns.org" > .env
-   sudo docker compose up -d
-   ```
-6. Open **https://kaushalboii.github.io/Pexvo/** → **Info → Bridge** → paste `https://my-pexvo.duckdns.org` → **Save & test**!
-
-Done! Every `.torrent` and `magnet:?` now streams straight inside your Pexvo website forever for **₹0**.
+Stream `.torrent` / `magnet:` (including UDP, DHT, TCP) **directly inside [https://kaushalboii.github.io/Pexvo/](https://kaushalboii.github.io/Pexvo/)** with **zero manual URL pasting**.
 
 ---
 
-## Option B — Zero-Signup Instant Test (Your Mac/PC + Cloudflare Tunnel — ₹0 Forever)
+## Option 1 — Your Mac, Linux, or Raspberry Pi (Zero Signup, Auto-Connect)
 
-1. Install `rqbit` and `cloudflared`:
-   ```bash
-   brew install cloudflared
-   cargo install rqbit
-   ```
-2. Terminal 1 — start `rqbit`:
-   ```bash
-   rqbit server start ~/Downloads/pexvo-cache --http-api-listen-addr 127.0.0.1:3030
-   ```
-3. Terminal 2 — give it a free HTTPS URL:
-   ```bash
-   cloudflared tunnel --url http://127.0.0.1:3030
-   ```
-4. Copy the printed `https://xxxx.trycloudflare.com` URL → paste into **Pexvo → Info → Bridge → Save & test**!
+Run this **one command**:
 
-*(Note: `trycloudflare.com` works while your Mac is awake. Use Option A for 24/7 lifetime free hosting.)*
+```bash
+curl -fsSL https://raw.githubusercontent.com/kaushalboii/Pexvo/engine/start-bridge.sh | bash
+```
+
+What it does automatically:
+1. Downloads the official prebuilt `rqbit` binary (and `cloudflared` if missing) into `~/.pexvo/bin/`.
+2. Starts `rqbit` locally on `127.0.0.1:3030` with exact CORS for `https://kaushalboii.github.io`.
+3. Starts a free Cloudflare HTTPS tunnel (`https://xxxx.trycloudflare.com`).
+4. Keeps your Mac awake (`caffeinate -i`) while streaming.
+5. Copies the link and **auto-opens Pexvo already connected** (`?bridge=https://...`).
+6. Press `Ctrl+C` to stop cleanly.
+
+To wipe cached files anytime:
+```bash
+bash start-bridge.sh --clean
+```
+
+---
+
+## Option 2 — Windows (Zero Signup, Auto-Connect)
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/kaushalboii/Pexvo/engine/start-bridge.ps1 | iex
+```
+
+---
+
+## Option 3 — Permanent Fixed URL (Any Phone/Device Forever)
+
+If you want a **never-changing** URL on your phone or laptop without reopening links:
+
+1. Create a free **Cloudflare Named Tunnel** in Cloudflare Zero Trust pointing to `http://127.0.0.1:3030`.
+2. Start with your token & domain:
+   ```bash
+   CLOUDFLARE_TUNNEL_TOKEN="your-token" \
+   PEXVO_DOMAIN="bridge.yourdomain.com" \
+   bash start-bridge.sh
+   ```
+3. Open `https://kaushalboii.github.io/Pexvo/?bridge=https://bridge.yourdomain.com` once per device and bookmark it.
+
+---
+
+## Option 4 — 24/7 Cloud (Render / Oracle Free ARM)
+
+- **Render Free Tier** (zero card): Deploy this `engine` branch as a Docker Web Service (sleeps after 15 min idle, 512 MB RAM, ephemeral disk, no inbound UDP).
+- **Oracle Cloud Always Free ARM**: Point `DOMAIN` in `.env` and run `sudo docker compose up -d`.
 
 > Only stream content you have the rights to access.
