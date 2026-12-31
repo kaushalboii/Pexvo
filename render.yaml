@@ -12,6 +12,14 @@ services:
         value: "0.0.0.0:10000"
       - key: RQBIT_LISTEN_PORT
         value: "4240"
+      - key: RQBIT_EXPERIMENTAL_UTP_LISTEN_ENABLE
+        value: "true"
+      - key: RQBIT_IPV4_ONLY
+        value: "true"
+      - key: RQBIT_PEER_CONNECT_TIMEOUT
+        value: "6s"
+      - key: RQBIT_PEER_READ_WRITE_TIMEOUT
+        value: "20s"
       - key: RQBIT_UPNP_PORT_FORWARD_DISABLE
         value: "true"
       - key: RQBIT_LSD_DISABLE
