@@ -118,7 +118,16 @@
     <!-- Player + File Tree -->
     <section id="workspace-grid" class="player-grid hidden">
       <div class="player-wrap">
+        <div class="player-mode-strip">
+          <div class="mode-pills" role="group" aria-label="Playback engine">
+            <button id="mode-instant-btn" class="mode-pill active" type="button" title="Zero-backend online stream (works for TCP/UDP + MKV torrents)">Instant Online</button>
+            <button id="mode-webrtc-btn" class="mode-pill" type="button" title="Pure browser WebRTC P2P via WebTorrent">WebRTC P2P</button>
+            <button id="mode-native-btn" class="mode-pill" type="button" title="Use direct HTML5 player or connected Rust/Blood backend">Direct / Backend</button>
+          </div>
+          <span id="playback-source-note" class="subtle">Zero-backend auto-play</span>
+        </div>
         <video id="video-player" controls playsinline preload="metadata"></video>
+        <div id="embed-player" class="embed-player hidden"></div>
         <div class="player-bar">
           <div id="now-playing" class="player-title">Select a file to stream</div>
           <div class="player-controls">

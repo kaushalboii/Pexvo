@@ -226,6 +226,21 @@ button, input, select { font: inherit; color: inherit; }
 .player-grid { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
 .player-wrap { border: 1px solid var(--rule-strong); border-radius: var(--radius); overflow: hidden; background: #000; }
 .player-wrap video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; }
+.embed-player { width: 100%; aspect-ratio: 16 / 9; min-height: 360px; background: #000; position: relative; }
+.embed-player iframe { width: 100% !important; height: 100% !important; min-height: 360px; border: 0 !important; display: block; }
+.player-mode-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; background: #0b0b0d; border-bottom: 1px solid var(--rule);
+  font-size: 0.72rem;
+}
+.mode-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.mode-pill {
+  padding: 4px 9px; border-radius: 2px; border: 1px solid var(--rule);
+  background: transparent; color: var(--ink-2); font-size: 0.68rem; font-weight: 700;
+  letter-spacing: 0.05em; text-transform: uppercase; cursor: pointer;
+}
+.mode-pill:hover { border-color: var(--rule-strong); color: var(--ink); }
+.mode-pill.active { background: var(--red); border-color: var(--red); color: #fff; }
 .player-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 14px; background: var(--bg-elev); border-top: 1px solid var(--rule);
