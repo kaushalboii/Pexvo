@@ -338,6 +338,13 @@ async function testBridge(url, { silent = false } = {}) {
     saveBridgePreset(clean);
     updateBridgeIndicator('online');
     if (!silent) toast('Bridge connected');
+    // If a torrent is already open on screen, send it straight to the newly connected bridge
+    if (state.current && state.current.source !== 'local' && !$('player-view').classList.contains('hidden')) {
+      if (state.current.source !== 'bridge' || !String(state.current.files?.[state.activeIdx]?.directUrl || '').startsWith(clean)) {
+        if (!silent && $('settings-dialog').open) $('settings-dialog').close();
+        playViaBridge(state.current, state.activeIdx);
+      }
+    }
     return true;
   } catch (err) {
     if (!silent) {
@@ -495,6 +502,7 @@ function showOverlay(title, detail, searching = false) {
     ? `<span class="pulse-dot" aria-hidden="true"></span>${escapeHtml(title)}`
     : escapeHtml(title);
   $('swarm-detail').textContent = detail;
+  $('retry-webrtc-btn').textContent = state.bridgeUrl ? 'Retry via Bridge' : 'Try WebRTC';
   if (!searching) $('swarm-actions').classList.remove('hidden');
   $('swarm-overlay').classList.remove('hidden');
 }
@@ -910,7 +918,11 @@ function wire() {
   $('subs-btn').addEventListener('click', () => $('sub-file-input').click());
   $('demo-btn').addEventListener('click', loadDemo);
 
-  $('retry-webrtc-btn').addEventListener('click', () => state.current && startWebRtc(state.current, state.activeIdx));
+  $('retry-webrtc-btn').addEventListener('click', () => {
+    if (!state.current) return;
+    if (state.bridgeUrl && state.current.source !== 'local') playViaBridge(state.current, state.activeIdx);
+    else startWebRtc(state.current, state.activeIdx);
+  });
   $('overlay-cli-btn').addEventListener('click', copyCliCommand);
   $('copy-cli-btn').addEventListener('click', copyCliCommand);
   $('remove-bridge-btn').addEventListener('click', removeCurrentFromBridge);
@@ -940,6 +952,8 @@ function wire() {
       playDirect(state.current, idx);
     } else if (state.current.source === 'local') {
       playDirect(state.current, idx);
+    } else if (state.bridgeUrl) {
+      playViaBridge(state.current, idx);
     } else {
       startWebRtc(state.current, idx);
     }
