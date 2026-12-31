@@ -31,6 +31,8 @@ const state = {
   objectUrls: [],
   wtClient: null,
   wtTimer: null,
+  wtSearchTimer: null,
+  wtTimeout: null,
   resumeTimer: null,
 };
 
@@ -183,12 +185,19 @@ function revokeUrls() {
 function clearTimers() {
   clearInterval(state.resumeTimer);
   clearInterval(state.wtTimer);
+  clearInterval(state.wtSearchTimer);
+  clearTimeout(state.wtTimeout);
   state.resumeTimer = null;
   state.wtTimer = null;
+  state.wtSearchTimer = null;
+  state.wtTimeout = null;
 }
 
-function showOverlay(title, detail) {
-  $('swarm-status').textContent = title;
+function showOverlay(title, detail, searching = false) {
+  const el = $('swarm-status');
+  el.innerHTML = searching
+    ? `<span class="pulse-dot" aria-hidden="true"></span>${escapeHtml(title)}`
+    : escapeHtml(title);
   $('swarm-detail').textContent = detail;
   $('swarm-overlay').classList.remove('hidden');
 }
@@ -286,34 +295,56 @@ function startResumeTracker(item, idx) {
   }, 5000);
 }
 
+async function loadWebTorrent() {
+  if (window.WebTorrent && typeof window.WebTorrent === 'function') {
+    return window.WebTorrent;
+  }
+  const mod = await import('https://cdn.jsdelivr.net/npm/webtorrent@2/dist/webtorrent.min.js');
+  const Ctor = mod.default || mod.WebTorrent;
+  if (typeof Ctor !== 'function') {
+    throw new Error('WebTorrent module did not export a constructor');
+  }
+  window.WebTorrent = Ctor;
+  return Ctor;
+}
+
 async function startWebRtc(item, idx) {
   clearTimers();
   const s = trackerSchemes(item);
   $('copy-cli-btn').classList.remove('hidden');
   $('download-btn').classList.add('hidden');
 
-  showOverlay(
-    'Searching peers…',
-    s.udp > 0 && s.wss === 0
-      ? `Found ${s.udp} UDP tracker(s) and 0 WebRTC trackers. Checking browser peers now — or click Copy VLC cmd for instant playback.`
-      : 'Connecting directly via WebRTC P2P swarm…'
-  );
+  const baseMsg = s.udp > 0 && s.wss === 0
+    ? `${s.udp} UDP tracker(s), 0 WebRTC trackers. Checking browser peers…`
+    : 'Connecting via WebRTC P2P swarm…';
+  showOverlay('Searching peers…', baseMsg, true);
+
+  let secs = 0;
+  state.wtSearchTimer = setInterval(() => {
+    secs += 1;
+    if (!$('swarm-overlay').classList.contains('hidden')) {
+      $('swarm-detail').textContent = `${baseMsg} (${secs}s)`;
+    } else {
+      clearInterval(state.wtSearchTimer);
+    }
+  }, 1000);
 
   try {
-    if (!window.WebTorrent) {
-      await new Promise((resolve, reject) => {
-        const sc = document.createElement('script');
-        sc.src = 'https://cdn.jsdelivr.net/npm/webtorrent@2/dist/webtorrent.min.js';
-        sc.onload = resolve;
-        sc.onerror = () => reject(new Error('Could not load WebRTC module'));
-        document.head.appendChild(sc);
+    const WebTorrent = await loadWebTorrent();
+    if (!state.wtClient) {
+      state.wtClient = new WebTorrent();
+      state.wtClient.on('error', (err) => {
+        if (state.current === item && !$('swarm-overlay').classList.contains('hidden')) {
+          showOverlay('Swarm error', err?.message || 'Could not join swarm.');
+        }
       });
     }
-    if (!state.wtClient) state.wtClient = new window.WebTorrent();
 
     const targetMagnet = enrichMagnet(item.magnet);
     const existing = state.wtClient.torrents.find((t) => t.infoHash === item.infoHash);
     const onTorrent = (torrent) => {
+      clearInterval(state.wtSearchTimer);
+      clearTimeout(state.wtTimeout);
       if (!item.files?.length) {
         item.files = torrent.files.map((f, i) => ({ index: i, name: f.name, path: f.path, length: f.length }));
         item.totalSize = torrent.length;
@@ -323,13 +354,24 @@ async function startWebRtc(item, idx) {
         renderEpisodes();
       }
       const chosen = torrent.files[idx] || torrent.files[state.activeIdx] || torrent.files.find((f) => fileKind(f.name).startsWith('video')) || torrent.files[0];
-      if (!chosen) return;
+      if (!chosen) {
+        showOverlay('No playable video found', 'This torrent contains no supported video files.');
+        return;
+      }
       $('now-playing').textContent = chosen.name;
       const v = $('video-player');
       attachSubtitles();
       hideOverlay();
-      if (typeof chosen.streamTo === 'function') chosen.streamTo(v);
-      else if (typeof chosen.renderTo === 'function') chosen.renderTo('#video-player', { autoplay: true });
+      if (typeof chosen.streamTo === 'function') {
+        chosen.streamTo(v);
+      } else if (typeof chosen.getBlobURL === 'function') {
+        chosen.getBlobURL((err, url) => {
+          if (!err && url) {
+            v.src = url;
+            v.play().catch(() => {});
+          }
+        });
+      }
       startResumeTracker(item, state.activeIdx);
 
       state.wtTimer = setInterval(() => {
@@ -339,20 +381,28 @@ async function startWebRtc(item, idx) {
     };
 
     if (existing) onTorrent(existing);
-    else state.wtClient.add(targetMagnet, onTorrent);
+    else {
+      const t = state.wtClient.add(targetMagnet, { announce: WSS_TRACKERS }, onTorrent);
+      t.on('error', (err) => {
+        clearInterval(state.wtSearchTimer);
+        showOverlay('Torrent error', err?.message || 'Failed to read torrent.');
+      });
+    }
 
-    setTimeout(() => {
+    state.wtTimeout = setTimeout(() => {
+      clearInterval(state.wtSearchTimer);
       if (state.current === item && !$('swarm-overlay').classList.contains('hidden')) {
         showOverlay(
           'No WebRTC peers found',
           s.udp > 0 && s.wss === 0
-            ? `This torrent only uses UDP/HTTPS trackers (${s.udp} UDP, 0 WSS), which browsers cannot reach directly. Click Copy VLC cmd to stream immediately.`
-            : 'No WebRTC peers are seeding right now. Click Copy VLC cmd to stream immediately.'
+            ? `This torrent only has UDP/HTTPS trackers (${s.udp} UDP, 0 WSS). Browsers cannot connect to UDP seeders directly — click Copy VLC cmd to play instantly.`
+            : 'No browser-compatible WebRTC peers are seeding this torrent right now. Click Copy VLC cmd to play via desktop.'
         );
       }
-    }, 9000);
+    }, 10000);
   } catch (err) {
-    showOverlay('WebRTC unavailable', err.message || 'Click Copy VLC cmd to stream locally.');
+    clearInterval(state.wtSearchTimer);
+    showOverlay('WebRTC unavailable', err?.message || 'Click Copy VLC cmd to stream locally.');
   }
 }
 
