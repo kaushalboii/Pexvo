@@ -1,0 +1,262 @@
+/// Pure-Blood BEP 3 HTTP tracker announce client with compact IPv4 peer parsing.
+namespace pexvo_blood
+
+/// Parsed `http://host:port/path` tracker URL.
+pub struct TrackerUrl {
+    pub valid: bool,
+    pub host: str,
+    pub port: u16,
+    pub path: str,
+}
+
+/// Discovered BitTorrent peer endpoint.
+pub struct PeerEndpoint {
+    pub ip: str,
+    pub port: u16,
+}
+
+/// Parses an `http://` tracker URL into host, port (default 80), and request path.
+pub fn parse_tracker_url(url: str) -> TrackerUrl {
+    let empty = TrackerUrl { valid: false, host: "", port: 80, path: "/announce" }
+    if !url.starts_with("http://") {
+        return empty
+    }
+    let rest = url[7..url.len()].clone()
+    let split = try {
+        rest.split_once("/")?
+    } catch {
+        std.NotFound {} => std.text.Pair { before: rest, after: "announce" },
+    }
+    let host_port = split.before
+    let req_path = "/${split.after}"
+    if host_port.is_empty() {
+        return empty
+    }
+    let hp = try {
+        host_port.split_once(":")?
+    } catch {
+        std.NotFound {} => std.text.Pair { before: host_port, after: "80" },
+    }
+    let parsed_port = try {
+        std.num.parse_u64(hp.after)?
+    } catch {
+        std.Malformed { .. } => 80,
+        std.Overflow {} => 80,
+    }
+    if parsed_port == 0 || parsed_port > 65535 {
+        return empty
+    }
+    TrackerUrl { valid: true, host: hp.before, port: parsed_port.to_u16(), path: req_path }
+}
+
+/// Percent-encodes raw bytes (such as the 20-byte SHA-1 `info_hash`) for BEP 3 query strings.
+pub fn percent_encode_bytes(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 3)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let safe = (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_' || b == '.' || b == '~'
+        if safe {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+        }
+    }
+    safe_utf8(out, "")
+}
+
+/// Converts a 40-char hex `info_hash` into its raw 20 bytes.
+pub fn hex_to_bytes20(hex: str) -> Vec<u8> {
+    let out = Vec.with_capacity(20)
+    if hex.len() != 40 {
+        return out
+    }
+    for i in 0..20 {
+        let h1 = std.enc.hex_nibble(hex.byte(i * 2))
+        let h2 = std.enc.hex_nibble(hex.byte(i * 2 + 1))
+        if h1 is .Some(hi) && h2 is .Some(lo) {
+            out.push((hi << 4) | lo)
+        } else {
+            out.clear()
+            return out
+        }
+    }
+    out
+}
+
+/// Parses BEP 23 compact IPv4 peers (`6 bytes per peer`: 4-byte IP + 2-byte big-endian port).
+pub fn parse_compact_peers(data: [u8]) -> Vec<PeerEndpoint> {
+    let out = Vec.new()
+    let count = data.len() / 6
+    for i in 0..count {
+        let off = i * 6
+        let a = data[off].to_u64()
+        let b = data[off + 1].to_u64()
+        let c = data[off + 2].to_u64()
+        let d = data[off + 3].to_u64()
+        let port = ((data[off + 4].to_u64() << 8) | data[off + 5].to_u64()).to_u16()
+        if port > 0 {
+            out.push(PeerEndpoint { ip: "$a.$b.$c.$d", port: port })
+        }
+    }
+    out
+}
+
+/// Finds the compact `peers` byte string inside a bencoded tracker response body.
+pub fn extract_peers_from_bencode(body: [u8]) -> Vec<PeerEndpoint> {
+    if body.len() == 0 || body[0] != 'd' {
+        return Vec.new()
+    }
+    let dummy = Span { start: 0, end: 0 }
+    let res = try {
+        loop (p: u64 = 1) {
+            if p >= body.len() || body[p] == 'e' {
+                break Vec.new()
+            }
+            let kr = read_bencode_bytes(body, p)?
+            let key = kr.0
+            let vpos = kr.1
+            if span_eq(body, key, "peers") && vpos < body.len() && body[vpos] >= '0' && body[vpos] <= '9' {
+                let pr = read_bencode_bytes(body, vpos)?
+                break parse_compact_peers(body[pr.0.start..pr.0.end])
+            }
+            let after = skip_value(body, vpos, 2, mut dummy)?
+            continue(after)
+        }
+    } catch {
+        std.Malformed { .. } => Vec.new(),
+    }
+    res
+}
+
+/// Performs a single BEP 3 HTTP tracker announce with a 2-second timeout.
+pub fn announce_http_tracker(url: str, info_hash_hex: str, listen_port: u16) -> Vec<PeerEndpoint> needs { std.sys.Dns, std.sys.Net } {
+    let parsed = parse_tracker_url(url)
+    if !parsed.valid {
+        return Vec.new()
+    }
+    let hash_raw = hex_to_bytes20(info_hash_hex)
+    if hash_raw.len() != 20 {
+        return Vec.new()
+    }
+    let addrs = try {
+        std.sys.Dns.resolve(parsed.host)?
+    } catch {
+        std.sys.DnsError.InvalidHost { .. }
+        | std.sys.DnsError.NotFound { .. }
+        | std.sys.DnsError.TemporaryFailure { .. }
+        | std.sys.DnsError.ServerFailure { .. }
+        | std.sys.DnsError.OutOfMemory { .. }
+        | std.sys.DnsError.Platform { .. } => return Vec.new(),
+    }
+    if addrs.len() == 0 {
+        return Vec.new()
+    }
+    let ip_opt: Option<std.sys.Ipv4Addr> = loop (i: u64 = 0) {
+        if i >= addrs.len() {
+            break .None
+        }
+        let found: Option<std.sys.Ipv4Addr> = try {
+            .Some(std.sys.Ipv4Addr.parse(addrs[i])?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        if found is .Some(ip) {
+            break .Some(ip)
+        }
+        continue(i + 1)
+    }
+    let .Some(ip) = ip_opt else { return Vec.new() }
+    let timeout = std.os.Timespec { sec: 2, nsec: 0 }
+    let sock = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(ip, parsed.port), .Some(timeout))?
+    } catch {
+        std.sys.IoError { .. } => return Vec.new(),
+    }
+    let sep = if parsed.path.contains("?") { "&" } else { "?" }
+    let enc_hash = percent_encode_bytes(hash_raw.view_of())
+    let peer_id = "-PX0028-BLOODENGINE1"
+    let req = "GET ${parsed.path}${sep}info_hash=$enc_hash&peer_id=$peer_id&port=$listen_port&uploaded=0&downloaded=0&left=1&compact=1&numwant=30 HTTP/1.1\r\nHost: ${parsed.host}\r\nConnection: close\r\nUser-Agent: Pexvo-Blood/0.0.28\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(sock, std.bytes.of_str(req))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
+        std.sys.Net.close_quiet(move sock)
+        return Vec.new()
+    }
+    let rx = std.bytes.Bytes.with_capacity(8192)
+    let _ = loop (rounds: u64 = 0) {
+        if rounds >= 8 || rx.len() >= 65536 {
+            break rounds
+        }
+        let got: u64 = try {
+            std.sys.Net.recv_upto(sock, mut rx, 8192)?
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if got == 0 {
+            break rounds
+        }
+        continue(rounds + 1)
+    }
+    std.sys.Net.close_quiet(move sock)
+    let hdr_end = find_header_end_bytes(rx.view_of())
+    if hdr_end + 4 >= rx.len() {
+        return Vec.new()
+    }
+    extract_peers_from_bencode(rx.view_of()[(hdr_end + 4)..rx.len()])
+}
+
+priv fn find_header_end_bytes(view: [u8]) -> u64 {
+    let n = view.len()
+    if n < 4 {
+        return n
+    }
+    loop (i: u64 = 0) {
+        if i + 3 >= n {
+            break n
+        }
+        if view[i] == '\r' && view[i + 1] == '\n' && view[i + 2] == '\r' && view[i + 3] == '\n' {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+test "parse_tracker_url handles default and explicit ports" {
+    let u1 = parse_tracker_url("http://tracker.opentrackr.org:1337/announce")
+    assert u1.valid && u1.host == "tracker.opentrackr.org" && u1.port == 1337 && u1.path == "/announce"
+    let u2 = parse_tracker_url("http://example.com/ann?x=1")
+    assert u2.valid && u2.host == "example.com" && u2.port == 80 && u2.path == "/ann?x=1"
+    let u3 = parse_tracker_url("udp://tracker.example:6969")
+    assert !u3.valid
+}
+
+test "extract_peers_from_bencode decodes compact BEP 23 peers" {
+    // d8:intervali1800e5:peers6:<127.0.0.1:6881>e
+    let payload = Vec.new()
+    let prefix = "d8:intervali1800e5:peers6:"
+    for i in 0..prefix.len() { payload.push(prefix.byte(i)) }
+    payload.push(127)
+    payload.push(0)
+    payload.push(0)
+    payload.push(1)
+    payload.push(26) // 6881 >> 8
+    payload.push(225) // 6881 & 255
+    payload.push('e')
+    let peers = extract_peers_from_bencode(payload.view_of())
+    assert peers.len() == 1
+    assert peers[0].ip == "127.0.0.1"
+    assert peers[0].port == 6881
+}
+
+test "percent_encode_bytes encodes binary info_hash" {
+    let raw = hex_to_bytes20("000a41ff00000000000000000000000000000000")
+    assert raw.len() == 20
+    let enc = percent_encode_bytes(raw.view_of())
+    assert enc.starts_with("%00%0AA%FF")
+}

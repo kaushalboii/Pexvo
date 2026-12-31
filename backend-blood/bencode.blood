@@ -114,16 +114,20 @@ pub fn span_eq(data: [u8], sp: Span, lit: str) -> bool {
     }
 }
 
+priv fn safe_utf8(b: std.bytes.Bytes, fallback: str) -> str {
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => fallback.clone(),
+    }
+}
+
 pub fn span_to_str(data: [u8], sp: Span) -> str {
     let b = std.bytes.Bytes.with_capacity(sp.end - sp.start)
     for i in sp.start..sp.end {
         b.push_byte(data[i])
     }
-    try {
-        b.to_str()?
-    } catch {
-        std.Malformed { at: _ } => "",
-    }
+    safe_utf8(b, "")
 }
 
 /// Recursively validates any bencode value and tracks the top-level `info` byte span.
@@ -380,22 +384,27 @@ pub fn parse_magnet(input: str) -> Magnet {
     let parts = q.split("&")
     for i in 0..parts.len() {
         let pair = parts[i]
-        try {
-            let kv = pair.split_once("=")?
-            let val = url_decode(kv.after)
-            if kv.before == "xt" {
+        if pair.contains("=") {
+            let kv_res = try {
+                pair.split_once("=")?
+            } catch {
+                std.NotFound {} => std.text.Pair { before: "", after: "" },
+            }
+            if kv_res.before.is_empty() {
+                continue
+            }
+            let val = url_decode(kv_res.after)
+            if kv_res.before == "xt" {
                 let low = std.text.ascii_lower_str(val)
                 if low.starts_with("urn:btih:") && low.len() == 49 {
                     m.info_hash = low[9..49].clone()
                     m.valid = true
                 }
-            } else if kv.before == "dn" {
+            } else if kv_res.before == "dn" {
                 m.name = val
-            } else if kv.before == "tr" && !val.is_empty() {
+            } else if kv_res.before == "tr" && !val.is_empty() {
                 m.trackers.push(val)
             }
-        } catch {
-            std.NotFound {} => (),
         }
     }
     if m.name.is_empty() && m.valid {
