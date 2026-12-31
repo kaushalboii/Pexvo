@@ -1,14 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="g" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="55%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#f472b6"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#0d1424"/>
-  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="url(#g)" stroke-opacity="0.45" stroke-width="1.5"/>
-  <path d="M23 18.5C23 16.9 24.8 15.9 26.2 16.8L46.4 29.8C47.7 30.6 47.7 32.5 46.4 33.3L26.2 46.3C24.8 47.2 23 46.2 23 44.6V18.5Z" fill="url(#g)"/>
-  <circle cx="17" cy="24" r="3" fill="#38bdf8" fill-opacity="0.9"/>
-  <circle cx="17" cy="39" r="2.2" fill="#f472b6" fill-opacity="0.85"/>
+  <rect width="64" height="64" rx="4" fill="#0a0a0a"/>
+  <rect x="1" y="1" width="62" height="62" rx="3" stroke="#dc1f3a" stroke-opacity="0.7" stroke-width="2"/>
+  <path d="M32 10C32 10 15 29.2 15 40.5C15 49.6 22.6 55 32 55C41.4 55 49 49.6 49 40.5C49 29.2 32 10 32 10Z" fill="#dc1f3a"/>
+  <path d="M27 33.5L40 41L27 48.5V33.5Z" fill="#0a0a0a"/>
 </svg>

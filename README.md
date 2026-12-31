@@ -17,12 +17,13 @@ Live UI: **https://kaushalboii.github.io/Pexvo/**
 
 Full details and methodology in [BENCHMARKS.md](BENCHMARKS.md).
 
-- **HTTP 206 Range Streaming:** Rust **5,610 MB/s** vs Blood **4,585 MB/s** → **Rust wins (+22.4%)**
-- **Health Req/s & p99 Latency:** Blood **14,080 req/s (0.116 ms p99)** vs Rust **10,451 req/s (0.301 ms p99)** → **Blood wins (+34.7%)**
-- **SHA-1 (40 MiB):** Blood **2,165 MB/s** (`std.crypto.sha1`) vs Rust **204 MB/s** (pure scalar) — *see [BENCHMARKS.md](BENCHMARKS.md) note*
-- **Peak RSS Memory:** Rust **5.8 MB** vs Blood **17.4 MB** → **Rust wins (3.0× lower)**
-- **Binary Size:** Rust **444 KB** vs Blood **574 KB** → **Rust wins**
-- **Release Compile Time:** Blood **1.99 s** vs Rust **3.97 s** → **Blood wins (2.0× faster)**
+- **HTTP 206 Range Streaming:** Rust **7,100 MB/s** vs Blood **5,076 MB/s** → **Rust wins (+39.9%)**
+- **Health Req/s & p50 Latency:** Rust **12,826 req/s (0.070 ms)** vs Blood **12,822 req/s (0.068 ms)** → **Dead heat**
+- **Bencode Zero-Alloc Validate:** Blood **16.10M ops/s** vs Rust **14.08M ops/s** → **Blood wins (+14.4%)**
+- **SHA-1 (40 MiB):** Blood **2,304 MB/s** (`std.crypto.sha1`) vs Rust **214 MB/s** (pure scalar) — *see [BENCHMARKS.md](BENCHMARKS.md) note*
+- **Peak RSS Memory:** Rust **5.8 MB** vs Blood **10.2 MB** (down 41% via zero-copy `sendfile` + `pread`) → **Rust wins (1.8× lower)**
+- **Binary Size:** Rust **444 KB** vs Blood **639 KB** → **Rust wins**
+- **Release Compile Time:** Blood **2.02 s** (0 lint findings!) vs Rust **3.97 s** → **Blood wins (2.0× faster)**
 
 **Recommendation:** Use **`rust`** for production (fastest streaming throughput, lowest memory, mature BitTorrent/TLS ecosystem). Keep **`blood`** for experimentation and tracking its rapid pre-alpha progress.
 
