@@ -1,7 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="224" fill="#0e0e0e"/>
-  <g transform="translate(512 488) scale(1.5) translate(-512 -513)">
-    <path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z" fill="#dc1f3a"/>
-    <path d="M 476 472 L 570 526 L 476 580 Z" fill="#0e0e0e"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="px" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#0c121b"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="url(#px)" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M23 18.5C23 16.8 24.9 15.8 26.3 16.7L46.5 29.7C47.8 30.5 47.8 32.5 46.5 33.3L26.3 46.3C24.9 47.2 23 46.2 23 44.5V18.5Z" fill="#2dd4bf"/>
+  <circle cx="17" cy="23" r="2.8" fill="#f59e0b"/>
+  <circle cx="17" cy="40" r="2.2" fill="#2dd4bf" fill-opacity="0.7"/>
 </svg>

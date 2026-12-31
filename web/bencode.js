@@ -183,6 +183,12 @@ export async function parseTorrentFile(file) {
 
   const totalSize = files.reduce((s, f) => s + f.length, 0);
   const trList = [...trackers];
+  const trackerSchemes = { udp: 0, http: 0, https: 0, wss: 0, other: 0 };
+  for (const t of trList) {
+    const scheme = (t.split('://')[0] || '').toLowerCase();
+    if (scheme in trackerSchemes) trackerSchemes[scheme]++;
+    else trackerSchemes.other++;
+  }
   const magnet =
     `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(name)}` +
     trList.slice(0, 8).map((t) => `&tr=${encodeURIComponent(t)}`).join('');
@@ -196,6 +202,7 @@ export async function parseTorrentFile(file) {
     totalSize,
     isPrivate,
     trackers: trList,
+    trackerSchemes,
     comment: root.comment ? utf8(root.comment) : '',
     createdBy: root['created by'] ? utf8(root['created by']) : '',
     files,
