@@ -31,6 +31,8 @@ pub struct AppState {
     pub started_at: Instant,
     pub items: Mutex<HashMap<String, StoredItem>>,
     pub active_streams: AtomicU64,
+    pub cached_rss: AtomicU64,
+    pub cached_rss_sec: AtomicU64,
     pub bench_payload: Vec<u8>,
 }
 
@@ -42,14 +44,35 @@ impl AppState {
         for (i, b) in bench_payload.iter_mut().enumerate() {
             *b = ((i * 31 + 17) & 0xff) as u8;
         }
+        let initial_rss = read_rss_bytes_uncached();
         Arc::new(Self {
             web_dir,
             cache_dir,
             started_at: Instant::now(),
             items: Mutex::new(HashMap::new()),
             active_streams: AtomicU64::new(0),
+            cached_rss: AtomicU64::new(initial_rss),
+            cached_rss_sec: AtomicU64::new(0),
             bench_payload,
         })
+    }
+
+    pub fn rss_bytes(&self) -> u64 {
+        let now_sec = self.started_at.elapsed().as_secs();
+        let last = self.cached_rss_sec.load(Ordering::Relaxed);
+        if now_sec >= last.saturating_add(2)
+            && self
+                .cached_rss_sec
+                .compare_exchange(last, now_sec, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let rss = read_rss_bytes_uncached();
+            if rss > 0 {
+                self.cached_rss.store(rss, Ordering::Relaxed);
+            }
+            return rss;
+        }
+        self.cached_rss.load(Ordering::Relaxed)
     }
 }
 
@@ -150,7 +173,7 @@ fn dispatch(
 ) -> std::io::Result<bool> {
     match (method, path) {
         ("GET", "/api/health") => {
-            let rss = current_rss_bytes();
+            let rss = state.rss_bytes();
             let uptime = state.started_at.elapsed().as_secs_f64();
             let json = format!(
                 "{{\"engine\":\"Pexvo Rust\",\"version\":\"0.1.0\",\"lang\":\"rust\",\"uptimeSec\":{uptime:.2},\"rssBytes\":{rss},\"zeroCopy\":true,\"features\":[\"http-range-206\",\"pread\",\"sse\",\"sha1\",\"bencode\",\"tracker-http\",\"ffmpeg-transcode\",\"srt-to-vtt\"]}}"
@@ -355,7 +378,7 @@ fn dispatch(
                     }
                 };
                 let progress = (downloaded as f64 / total as f64).min(1.0);
-                let rss = current_rss_bytes();
+                let rss = state.rss_bytes();
                 let active = state.active_streams.load(Ordering::Relaxed);
                 let ev = format!(
                     "data: {{\"engine\":\"Pexvo Rust\",\"peers\":{peers},\"downloadSpeed\":0,\"downloaded\":{downloaded},\"progress\":{progress:.4},\"activeStreams\":{active},\"rssBytes\":{rss},\"zeroCopy\":true}}\n\n"
@@ -417,7 +440,7 @@ fn dispatch(
             let t0 = Instant::now();
             let mut ok_count = 0usize;
             for _ in 0..iters {
-                if crate::bencode::decode(body).is_ok() {
+                if crate::bencode::validate(body) {
                     ok_count += 1;
                 }
             }
@@ -664,7 +687,7 @@ fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-fn current_rss_bytes() -> u64 {
+fn read_rss_bytes_uncached() -> u64 {
     let pid = std::process::id().to_string();
     let out = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output().ok();
     if let Some(o) = out {

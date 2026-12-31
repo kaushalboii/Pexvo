@@ -59,6 +59,86 @@ pub fn decode<'a>(data: &'a [u8]) -> Result<Decoded<'a>, String> {
     Ok(Decoded { root, info_slice })
 }
 
+/// Zero-allocation bencode validator (equivalent work to Blood's `validate_bencode`).
+pub fn validate(data: &[u8]) -> bool {
+    let mut pos = 0usize;
+    skip_val(data, &mut pos, 0)
+}
+
+fn skip_val(data: &[u8], pos: &mut usize, depth: usize) -> bool {
+    if depth > 64 || *pos >= data.len() {
+        return false;
+    }
+    match data[*pos] {
+        b'i' => {
+            *pos += 1;
+            if *pos < data.len() && data[*pos] == b'-' {
+                *pos += 1;
+            }
+            let start = *pos;
+            while *pos < data.len() && data[*pos].is_ascii_digit() {
+                *pos += 1;
+            }
+            if *pos == start || *pos >= data.len() || data[*pos] != b'e' {
+                return false;
+            }
+            *pos += 1;
+            true
+        }
+        b'l' => {
+            *pos += 1;
+            while *pos < data.len() && data[*pos] != b'e' {
+                if !skip_val(data, pos, depth + 1) {
+                    return false;
+                }
+            }
+            if *pos >= data.len() {
+                return false;
+            }
+            *pos += 1;
+            true
+        }
+        b'd' => {
+            *pos += 1;
+            while *pos < data.len() && data[*pos] != b'e' {
+                if !skip_bytes(data, pos) || !skip_val(data, pos, depth + 1) {
+                    return false;
+                }
+            }
+            if *pos >= data.len() {
+                return false;
+            }
+            *pos += 1;
+            true
+        }
+        b'0'..=b'9' => skip_bytes(data, pos),
+        _ => false,
+    }
+}
+
+fn skip_bytes(data: &[u8], pos: &mut usize) -> bool {
+    let start = *pos;
+    let mut len = 0usize;
+    while *pos < data.len() && data[*pos].is_ascii_digit() {
+        len = match len.checked_mul(10).and_then(|v| v.checked_add((data[*pos] - b'0') as usize)) {
+            Some(x) => x,
+            None => return false,
+        };
+        *pos += 1;
+    }
+    if *pos == start || *pos >= data.len() || data[*pos] != b':' {
+        return false;
+    }
+    *pos += 1;
+    match pos.checked_add(len) {
+        Some(end) if end <= data.len() => {
+            *pos = end;
+            true
+        }
+        _ => false,
+    }
+}
+
 fn decode_at<'a>(
     data: &'a [u8],
     pos: &mut usize,
