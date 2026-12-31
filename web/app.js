@@ -311,10 +311,10 @@ function renderBridgePresets() {
     .map((u) => {
       const label = u.includes('onrender.com')
         ? 'Render'
-        : u.includes('trycloudflare.com')
-          ? 'Mac (Cloudflare)'
-          : u.includes('pinggy')
-            ? 'Mac (Pinggy)'
+        : u.includes('127.0.0.1') || u.includes('localhost')
+          ? 'Mac (local)'
+          : u.includes('trycloudflare.com')
+            ? 'Mac (Cloudflare)'
             : u.includes('lhr.life')
               ? 'Mac (lhr)'
               : u.replace(/^https?:\/\//, '').slice(0, 20);
@@ -327,6 +327,10 @@ function renderBridgePresets() {
 async function testBridge(url, { silent = false } = {}) {
   const clean = (url || '').replace(/\/+$/, '');
   if (!clean) return false;
+  if (!silent && /pinggy\.(net|link)/i.test(clean)) {
+    $('bridge-status').textContent = 'Pinggy free blocks browsers with an HTML warning page (CORS error). Use local mode (127.0.0.1:3031), Render, or Cloudflare Tunnel.';
+    return false;
+  }
   try {
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), silent ? 12000 : 20000);
@@ -1066,7 +1070,11 @@ function wire() {
 
   const params = new URLSearchParams(location.search);
   const bridgeParam = params.get('bridge');
-  if (bridgeParam && /^https:\/\/[^/\s]+/i.test(bridgeParam.trim())) {
+  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  const bridgeRe = isLocalHost
+    ? /^https?:\/\/[^/\s]+/i
+    : /^https:\/\/[^/\s]+/i;
+  if (bridgeParam && bridgeRe.test(bridgeParam.trim())) {
     const cleanBridge = bridgeParam.trim().replace(/\/+$/, '');
     state.bridgeUrl = cleanBridge;
     localStorage.setItem(KEYS.bridge, cleanBridge);
