@@ -1,0 +1,40 @@
+# Pexvo ₹0 Lifetime-Free Bridge Stack (Rust rqbit + Caddy automatic HTTPS + CORS)
+services:
+  rqbit:
+    image: ghcr.io/ikatson/rqbit:latest
+    container_name: pexvo-rqbit
+    restart: unless-stopped
+    command:
+      - server
+      - start
+      - /data
+      - --http-api-listen-addr
+      - 0.0.0.0:3030
+      - --listen-port
+      - "4240"
+    ports:
+      - "4240:4240/tcp"
+      - "4240:4240/udp"
+    volumes:
+      - rqbit-data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: pexvo-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN=your-subdomain.duckdns.org in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - rqbit
+
+volumes:
+  rqbit-data:
+  caddy-data:
+  caddy-config:

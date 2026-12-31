@@ -1,0 +1,18 @@
+{$DOMAIN} {
+  @preflight method OPTIONS
+  handle @preflight {
+    header Access-Control-Allow-Origin *
+    header Access-Control-Allow-Methods "GET, POST, DELETE, OPTIONS"
+    header Access-Control-Allow-Headers *
+    header Access-Control-Max-Age 86400
+    respond "" 204
+  }
+
+  handle {
+    header Access-Control-Allow-Origin *
+    header Access-Control-Expose-Headers "Content-Range, Content-Length, Accept-Ranges"
+    reverse_proxy rqbit:3030 {
+      flush_interval -1
+    }
+  }
+}
