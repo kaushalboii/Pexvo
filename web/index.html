@@ -4,12 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pexvo</title>
-  <meta name="description" content="A quiet, ad-free torrent and media player." />
+  <meta name="description" content="Original, ad-free torrent & media player powered by Pexvo Rust and Blood engines." />
   <meta name="theme-color" content="#0b0b0d" />
-  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link rel="dns-prefetch" href="https://webtor.io" />
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link rel="preconnect" href="https://webtor.io" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Instrument+Serif&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -31,13 +27,13 @@
     </div>
   </header>
 
-  <!-- Minimal Home (only what is needed!) -->
+  <!-- Minimal Home -->
   <main id="home-view" class="home">
-    <h1 class="headline">Watch any torrent.</h1>
-    <p class="subline">No ads, no sign-in. Resume automatically where you left off.</p>
+    <h1 class="headline">Watch anything, privately.</h1>
+    <p class="subline">100% original. Zero ads, zero third-party players, zero tracking.</p>
 
     <form id="omni-form" class="omnibox" autocomplete="off">
-      <input id="magnet-input" type="text" placeholder="Paste magnet link or drop a .torrent file" aria-label="Magnet link" />
+      <input id="magnet-input" type="text" placeholder="Paste magnet link or drop a .torrent or video" aria-label="Magnet link" />
       <button class="play-cta" type="submit">Play</button>
     </form>
 
@@ -62,11 +58,21 @@
     <input id="sub-file-input" type="file" accept=".srt,.vtt" hidden />
   </main>
 
-  <!-- Focused Player View (replaces home when playing!) -->
+  <!-- Focused Player View (100% native Pexvo player — zero third-party iframes!) -->
   <main id="player-view" class="theater hidden">
-    <div class="player-frame">
+    <div id="player-frame" class="player-frame">
       <video id="video-player" controls playsinline preload="metadata"></video>
-      <div id="embed-wrap" class="embed-wrap hidden"></div>
+      <div id="swarm-overlay" class="swarm-overlay hidden">
+        <div class="swarm-card">
+          <div id="swarm-status" class="swarm-status">Analyzing torrent…</div>
+          <div id="swarm-detail" class="swarm-detail"></div>
+          <div id="swarm-actions" class="swarm-actions">
+            <button id="retry-webrtc-btn" class="chip-btn primary" type="button">Stream via WebRTC</button>
+            <button id="overlay-cli-btn" class="chip-btn" type="button">Copy VLC cmd</button>
+            <button id="overlay-server-btn" class="chip-btn" type="button">Use my server</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="bar">
@@ -84,17 +90,11 @@
           <option value="1.5">1.5×</option>
           <option value="2">2×</option>
         </select>
-        <button id="webrtc-btn" class="chip-btn hidden" type="button">WebRTC</button>
-        <a id="open-tab-btn" class="chip-btn primary hidden" href="https://webtor.io" target="_blank" rel="noreferrer">Open in tab</a>
         <button id="copy-cli-btn" class="chip-btn hidden" type="button">VLC cmd</button>
         <button id="share-btn" class="chip-btn" type="button">Share</button>
         <a id="download-btn" class="chip-btn hidden" href="#" download>Download</a>
         <button id="close-btn" class="chip-btn" type="button">Close</button>
       </div>
-    </div>
-
-    <div id="note-line" class="note-line hidden">
-      <span id="note-text"></span>
     </div>
 
     <section id="episodes" class="episodes hidden" aria-label="Files">
@@ -106,7 +106,7 @@
     </section>
   </main>
 
-  <!-- Quiet Settings Sheet (Engine, Benchmarks, Codecs, Shortcuts tucked away here) -->
+  <!-- Quiet Settings Sheet -->
   <dialog id="settings-dialog">
     <form method="dialog" class="sheet">
       <div class="sheet-head">
@@ -123,16 +123,16 @@
 
       <div id="tab-engine" style="display:flex;flex-direction:column;gap:12px">
         <div class="field">
-          <label for="backend-url-input">Self-hosted backend URL (Rust :8080 or Blood :8081)</label>
+          <label for="backend-url-input">Your Pexvo server URL (Rust :8080 or Blood :8081)</label>
           <input id="backend-url-input" type="url" placeholder="http://127.0.0.1:8080" />
         </div>
-        <div id="backend-status" class="mono muted" style="font-size:0.76rem">Browser mode — no backend connected.</div>
+        <div id="backend-status" class="mono muted" style="font-size:0.76rem">Browser mode — no server connected.</div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button id="use-browser-btn" class="chip-btn" type="button">Browser mode</button>
           <button id="connect-btn" class="chip-btn primary" type="button">Connect</button>
         </div>
-        <pre class="code">Rust:  git checkout rust &amp;&amp; cargo run --release --manifest-path backend-rust/Cargo.toml
-Blood: git checkout blood &amp;&amp; cd backend-blood &amp;&amp; blood run --release</pre>
+        <pre class="code">./start.sh rust    # 7.1 GB/s Range 206, 5.8 MB RSS
+./start.sh blood   # Blood 0.0.28 kqueue + sendfile</pre>
       </div>
 
       <div id="tab-bench" class="hidden">
@@ -147,10 +147,10 @@ Blood: git checkout blood &amp;&amp; cd backend-blood &amp;&amp; blood run --rel
         <div class="shortcuts">
           <div><kbd>Space</kbd> Play / Pause</div>
           <div><kbd>F</kbd> Fullscreen</div>
-          <div><kbd>←</kbd> / <kbd>→</kbd> Seek ±10s</div>
+          <div><kbd>←</kbd>/<kbd>→</kbd> or <kbd>J</kbd>/<kbd>L</kbd> Seek ±10s</div>
           <div><kbd>M</kbd> Mute</div>
-          <div><kbd>↑</kbd> / <kbd>↓</kbd> Volume</div>
-          <div><kbd>[</kbd> / <kbd>]</kbd> Speed ±0.25×</div>
+          <div><kbd>↑</kbd>/<kbd>↓</kbd> Volume</div>
+          <div><kbd>[</kbd>/<kbd>]</kbd> Speed ±0.25×</div>
           <div><kbd>P</kbd> Picture-in-Picture</div>
           <div><kbd>S</kbd> Attach subtitles</div>
         </div>
