@@ -48,7 +48,7 @@ $CfLog = "$LogDir\cloudflared.log"
 if (Test-Path $CfLog) { Remove-Item -Force $CfLog }
 
 $RqProc = Start-Process -FilePath $Rqbit -ArgumentList "server","start","`"$CacheDir`"" -NoNewWindow -PassThru
-$CfProc = Start-Process -FilePath $Cf -ArgumentList "tunnel","--no-autoupdate","--url","http://127.0.0.1:$Port" -RedirectStandardError $CfLog -NoNewWindow -PassThru
+$CfProc = Start-Process -FilePath $Cf -ArgumentList "tunnel","--no-autoupdate","--protocol","http2","--url","http://127.0.0.1:$Port" -RedirectStandardError $CfLog -NoNewWindow -PassThru
 
 try {
   $BridgeUrl = ""

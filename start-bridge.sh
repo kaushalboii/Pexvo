@@ -120,6 +120,7 @@ RQBIT_LOG="$LOG_DIR/rqbit.log"
 RQBIT_HTTP_API_LISTEN_ADDR="127.0.0.1:${PORT}" \
 RQBIT_LISTEN_PORT="4240" \
 RQBIT_UPNP_PORT_FORWARD_DISABLE="true" \
+RQBIT_PEER_CONNECT_TIMEOUT="5s" \
 RQBIT_SESSION_PERSISTENCE_DISABLE="true" \
 CORS_ALLOW_REGEXP="$ORIGIN_REGEX" \
   "$RQBIT_BIN" server start "$CACHE_DIR" >"$RQBIT_LOG" 2>&1 &
@@ -144,13 +145,13 @@ BRIDGE_URL=""
 
 if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" && -n "${PEXVO_DOMAIN:-}" ]]; then
   echo "Starting permanent Cloudflare Named Tunnel for https://${PEXVO_DOMAIN} ..."
-  "$CF_BIN" tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN" >"$CF_LOG" 2>&1 &
+  "$CF_BIN" tunnel --no-autoupdate --protocol http2 run --token "$CLOUDFLARE_TUNNEL_TOKEN" >"$CF_LOG" 2>&1 &
   CF_PID=$!
   BRIDGE_URL="https://${PEXVO_DOMAIN#https://}"
   BRIDGE_URL="${BRIDGE_URL%/}"
 else
   echo "Starting free Cloudflare Quick Tunnel (zero signup)..."
-  "$CF_BIN" tunnel --no-autoupdate --url "http://127.0.0.1:${PORT}" >"$CF_LOG" 2>&1 &
+  "$CF_BIN" tunnel --no-autoupdate --protocol http2 --url "http://127.0.0.1:${PORT}" >"$CF_LOG" 2>&1 &
   CF_PID=$!
   for _ in $(seq 1 40); do
     if ! kill -0 "$CF_PID" 2>/dev/null; then
@@ -173,13 +174,21 @@ if [[ -z "$BRIDGE_URL" ]]; then
   exit 1
 fi
 
-# Wait until the public HTTPS tunnel actually responds
-for _ in $(seq 1 30); do
-  if curl -fsS "${BRIDGE_URL}/torrents" >/dev/null 2>&1; then
+# Wait until the public HTTPS tunnel actually responds (HTTP 200)
+READY=0
+for _ in $(seq 1 40); do
+  if curl -fsS -m 4 "${BRIDGE_URL}/torrents" >/dev/null 2>&1; then
+    READY=1
     break
   fi
-  sleep 0.5
+  sleep 0.75
 done
+if [[ "$READY" != "1" ]]; then
+  echo "Tunnel URL created (${BRIDGE_URL}) but did not answer /torrents yet."
+  echo "Last cloudflared log lines:"
+  tail -n 15 "$CF_LOG"
+  exit 1
+fi
 
 AUTO_LINK="${SITE_URL}?bridge=${BRIDGE_URL}"
 copy_clip "$AUTO_LINK"
